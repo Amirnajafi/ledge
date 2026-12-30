@@ -8,6 +8,7 @@ import { icons } from "./icons";
 import { batteryLevel, camSizeButton, panelHtml, PEN_COLORS, SETTINGS_TABS, transferMeta, type PanelId, type SettingsTab } from "./panels";
 import { holdBit, padForRust, parsePad, setZone, type PadSettings, type PadZone } from "./trackpad-ui";
 import { parseToolbar, type ToolbarLayout, type ToolId } from "./toolbar";
+import { chosenModel, NO_TRANSCRIPT, paintLine, paintProgress, parseTranscribe, removeLine, stamp, timer, type Line, type ModelInfo, type TranscribeSettings, type TranscribeStatus } from "./transcribe";
 import { ACTIONS, accelerator, applyShortcuts, pauseShortcuts, type ActionId, type Shortcuts } from "./shortcuts";
 
 const AUDIO_POLL_MS = 2000;
@@ -72,6 +73,7 @@ const state = {
   pen: parsePen(load("pen", "")),
   drawing: false,
   batteries: null as Battery[] | null,
+  transcribe: { ...NO_TRANSCRIPT, settings: parseTranscribe(load("transcribe", "")) },
 };
 
 function parseAlong(raw: string): number {
@@ -171,6 +173,7 @@ function renderBar(): void {
   tool("bluetooth").title = state.batteries?.[0] && weakest ? `${state.batteries[0].name}: ${state.batteries[0].percent}%` : "Bluetooth batteries";
   tool("pen").classList.toggle("on", state.drawing);
   paint("files", "files", { "live-dot": state.transfers.some((t) => t.state === "active") });
+  paint("transcribe", "transcribe", { "live-dot": state.transcribe.status.phase !== "idle" });
   paint("settings", "sliders", { badge: !!state.sync?.update });
   paint("grip", "grip", {});
 
@@ -224,8 +227,16 @@ function renderPanel(): void {
     panel.innerHTML = "";
     return;
   }
-  panel.className = `panel panel-${id}${id === "camera" || id === "settings" || id === "bluetooth" ? " wide" : ""}${id === "camera" && state.camBig ? " big" : ""}`;
+  panel.className = `panel panel-${id}${id === "camera" || id === "settings" || id === "bluetooth" || id === "transcribe" ? " wide" : ""}${id === "camera" && state.camBig ? " big" : ""}`;
+  const before = panel.querySelector(".transcript");
+  const settingsAt = panel.querySelector(".tab-body")?.scrollTop ?? 0;
+  const tabShown = panel.querySelector<HTMLElement>('[data-tab][aria-selected="true"]')?.dataset.tab;
+  const readingAt = before && !atEnd(before) ? before.scrollTop : null;
   panel.innerHTML = panelHtml(id, state);
+  const body = panel.querySelector(".tab-body");
+  if (body && tabShown === state.tab) body.scrollTop = settingsAt; // same tab redrawn: stay where the user scrolled
+  const transcript = panel.querySelector(".transcript");
+  if (transcript) transcript.scrollTop = readingAt ?? transcript.scrollHeight;
   if (id === "camera") void startCamera(panel, place);
   else stopCamera();
 }
@@ -315,10 +326,79 @@ async function setPen(next: PenStyle, rerender = true): Promise<void> {
   if (rerender) refreshPanelIf("settings");
 }
 
-function openPenSettings(): void {
-  state.tab = "draw";
+function openSettingsTab(tab: SettingsTab): void {
+  state.tab = tab;
   if (state.panel !== "settings") openPanel("settings");
   else refreshPanelIf("settings");
+}
+
+// ---------- transcribe ----------
+/** Follow new text only while the end is in view, so scrolling back to read isn't interrupted. */
+const atEnd = (el: Element): boolean => el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+
+function setTranscribe(next: Partial<TranscribeSettings>): void {
+  state.transcribe.settings = { ...state.transcribe.settings, ...next };
+  save("transcribe", JSON.stringify(state.transcribe.settings));
+  refreshPanelIf("settings");
+}
+
+function onTranscribeStatus(status: TranscribeStatus): void {
+  const t = state.transcribe;
+  if (status.phase === "loading" && t.status.phase === "idle") t.lines = [];
+  t.status = status;
+  t.startedAt = Date.now() - status.elapsed * 1000;
+  renderBar();
+  refreshPanelIf("transcribe");
+  if (status.error && state.panel !== "transcribe") notice(status.error);
+}
+
+function editTranscript(edit: (list: HTMLElement) => void): void {
+  const list = state.panel === "transcribe" ? panel.querySelector<HTMLElement>(".transcript") : null;
+  if (!list) return;
+  const follow = atEnd(list);
+  edit(list);
+  if (follow) list.scrollTop = list.scrollHeight;
+}
+
+function onLine(line: Line): void {
+  const rest = state.transcribe.lines.filter((l) => l.id !== line.id);
+  const i = rest.filter((l) => l.at <= line.at).length;
+  state.transcribe.lines = [...rest.slice(0, i), line, ...rest.slice(i)];
+  editTranscript((list) => paintLine(list, line));
+}
+
+function onRemovedLine(id: number): void {
+  state.transcribe.lines = state.transcribe.lines.filter((l) => l.id !== id);
+  editTranscript((list) => removeLine(list, id));
+}
+
+async function startTranscribe(): Promise<void> {
+  const { settings } = state.transcribe;
+  const model = chosenModel(state.transcribe);
+  if (!model) return openSettingsTab("transcribe");
+  await api.transcribeStart(model.id, settings.language, settings.folder, stamp(new Date()));
+}
+
+async function pickTranscribeFolder(): Promise<void> {
+  const { settings, defaultFolder } = state.transcribe;
+  const picked = await openDialog({ directory: true, title: "Save transcripts in", defaultPath: settings.folder || defaultFolder });
+  if (typeof picked === "string") setTranscribe({ folder: picked });
+}
+
+async function loadTranscribe(): Promise<void> {
+  const s = await api.transcribe();
+  Object.assign(state.transcribe, { lines: s.lines, models: s.models, defaultFolder: s.default_folder });
+  onTranscribeStatus(s.status);
+  refreshPanelIf("settings");
+}
+
+function runTranscribe(action: string): void {
+  if (action === "start") void run(startTranscribe);
+  else if (action === "stop") void run(api.transcribeStop);
+  else if (action === "reveal") void run(api.transcribeReveal);
+  else if (action === "save") void run(() => api.transcribeSave(state.transcribe.settings.folder));
+  else if (action === "folder") void run(pickTranscribeFolder);
+  else if (action === "settings") openSettingsTab("transcribe");
 }
 
 // ---------- trackpad ----------
@@ -612,13 +692,14 @@ if (syncedFrom) {
   save("syncedFrom", "");
   notice(`Settings synced from ${syncedFrom}`);
 }
-  } else if (name === "clipboard" || name === "files" || name === "settings") openPanel(name);
+  } else if (name === "clipboard" || name === "files" || name === "transcribe" || name === "settings") openPanel(name);
 });
 
 bar.addEventListener("contextmenu", (e) => {
   const name = (e.target as HTMLElement).closest<HTMLElement>("[data-tool]")?.dataset.tool;
   if (name === "mic" || name === "speaker" || name === "media" || name === "camera") openPanel(name);
-  else if (name === "pen") openPenSettings();
+  else if (name === "pen") openSettingsTab("draw");
+  else if (name === "transcribe") openSettingsTab(name);
 });
 
 // Range and color inputs report while dragging: update in place, re-render only when done.
@@ -632,16 +713,20 @@ panel.addEventListener("input", (e) => {
 });
 panel.addEventListener("change", (e) => {
   const el = e.target as HTMLInputElement;
-  if (el.matches("[data-pen-width]")) void run(() => setPen({ ...state.pen, width: Number(el.value) }));
+  if (el.matches("[data-language]")) setTranscribe({ language: el.value });
+  else if (el.matches("[data-pen-width]")) void run(() => setPen({ ...state.pen, width: Number(el.value) }));
   else if (el.matches("[data-pen-custom]") && /^#[0-9a-f]{6}$/i.test(el.value)) void run(() => setPen({ ...state.pen, color: el.value }));
 });
 
 panel.addEventListener("click", (e) => {
-  const t = (e.target as HTMLElement).closest<HTMLElement>("[data-pen-color],[data-pen-hl],[data-toolbar],[data-tab],[data-zone],[data-pad-hold],[data-pad-value],[data-mouse],[data-shortcut],[data-star],[data-device],[data-action],[data-edge],[data-media],[data-peer],[data-reveal],[data-perm]");
+  const t = (e.target as HTMLElement).closest<HTMLElement>("[data-transcribe],[data-model],[data-pen-color],[data-pen-hl],[data-toolbar],[data-tab],[data-zone],[data-pad-hold],[data-pad-value],[data-mouse],[data-shortcut],[data-star],[data-device],[data-action],[data-edge],[data-media],[data-peer],[data-reveal],[data-perm]");
   if (!t) return;
   const kind: AudioKind = state.panel === "mic" ? "input" : "output";
-  const { device, action, edge, media, peer, reveal, perm, star, shortcut, mouse, tab, zone, padValue, penColor, toolbar } = t.dataset;
-  if (toolbar) toggleTool(toolbar as ToolId);
+  const { device, action, edge, media, peer, reveal, perm, star, shortcut, mouse, tab, zone, padValue, penColor, toolbar, transcribe, model, modelDo } = t.dataset;
+  if (transcribe) runTranscribe(transcribe);
+  else if (model && modelDo === "use") setTranscribe({ model });
+  else if (model) void run(() => api.transcribeModel(model, modelDo as "download" | "cancel" | "delete"));
+  else if (toolbar) toggleTool(toolbar as ToolId);
   else if (penColor) void run(() => setPen({ ...state.pen, color: penColor }));
   else if (t.hasAttribute("data-pad-hold")) recordHold(!state.padRecording);
   else if (t.hasAttribute("data-pen-hl")) void run(() => setPen({ ...state.pen, highlighter: !state.pen.highlighter }));
@@ -792,8 +877,8 @@ function installUpdate(): void {
 
 function autoUpdate(): void {
   const u = state.sync?.update;
-  // the mirror would vanish mid-use; the next sync event retries once it's closed
-  if (u && u.version !== updateTried && state.panel !== "camera") installUpdate();
+  // the mirror or a transcript would be cut off mid-use; the next sync event retries once it's over
+  if (u && u.version !== updateTried && state.panel !== "camera" && state.transcribe.status.phase === "idle") installUpdate();
 }
 
 void listen<SyncSnapshot>("sync", ({ payload }) => {
@@ -807,6 +892,16 @@ void listen<SyncSnapshot>("sync", ({ payload }) => {
 
 void listen<Transfer>("transfer", ({ payload }) => onTransfer(payload));
 void listen<{ from: string; json: string }>("settings-sync", ({ payload }) => void run(() => takeSettings(payload.from, payload.json)));
+void listen<TranscribeStatus>("transcribe", ({ payload }) => onTranscribeStatus(payload));
+void listen<Line>("transcribe-line", ({ payload }) => onLine(payload));
+void listen<number>("transcribe-remove", ({ payload }) => onRemovedLine(payload));
+void listen<ModelInfo[]>("transcribe-models", ({ payload }) => {
+  const before = state.transcribe.models;
+  state.transcribe.models = payload;
+  if (paintProgress(panel, before, payload)) return;
+  if (state.tab === "transcribe") refreshPanelIf("settings");
+  refreshPanelIf("transcribe");
+});
 void listen("permissions", () => void run(refreshPerms));
 void listen<number>("trackpad-corner", ({ payload }) => {
   const id = state.trackpad.corners[payload];
@@ -841,6 +936,11 @@ void registerShortcuts();
 void run(() => setMouse(state.mouse));
 void run(() => setTrackpad(state.trackpad));
 void run(refreshBatteries);
+void run(loadTranscribe);
+setInterval(() => {
+  const clock = panel.querySelector("[data-timer]");
+  if (clock) clock.textContent = timer(state.transcribe);
+}, 1000);
 setInterval(() => void refreshBatteries().catch((e) => console.error("[dock] batteries failed", e)), BATTERY_POLL_MS);
 setInterval(() => {
   void refreshAudio();

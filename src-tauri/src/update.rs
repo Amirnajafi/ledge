@@ -95,6 +95,7 @@ pub const REPO: &str = "Amirnajafi/ledge";
 pub const ASSET_SUFFIX: &str = if cfg!(target_os = "macos") { "-macos-arm64.zip" } else { "-windows-x64.exe" };
 const FIRST_CHECK: Duration = Duration::from_secs(30); // let the network come up after login
 const EVERY: Duration = Duration::from_secs(12 * 3600);
+const MAX_TIME: [&str; 2] = ["--max-time", "600"];
 const MAX_DOWNLOAD: u64 = 200 * 1024 * 1024;
 
 #[derive(serde::Deserialize)]
@@ -110,9 +111,9 @@ struct Asset {
 }
 
 /// curl ships with macOS and Windows 10+, so no HTTP client crate is needed.
-fn curl() -> Command {
+pub fn curl() -> Command {
     let mut c = Command::new(if cfg!(windows) { "curl.exe" } else { "/usr/bin/curl" });
-    c.args(["-fsSL", "--proto", "=https", "--max-time", "600"]);
+    c.args(["-fsSL", "--proto", "=https"]);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // no console window
     c
@@ -135,13 +136,16 @@ fn pick(json: &str) -> io::Result<Option<(String, String)>> {
 
 /// Download and install a newer release, then quit so the new build takes over. Ok(false) = up to date.
 fn update_from_github(app: &AppHandle) -> io::Result<bool> {
-    let json = run(curl().arg(format!("https://api.github.com/repos/{REPO}/releases/latest")))?;
+    if crate::transcribe::busy() {
+        return Err(io::Error::other("end the transcription first: updating restarts Ledge"));
+    }
+    let json = run(curl().args(MAX_TIME).arg(format!("https://api.github.com/repos/{REPO}/releases/latest")))?;
     let Some((ver, url)) = pick(&json)? else { return Ok(false) };
     crate::diag::log(&format!("update: downloading {ver} from GitHub"));
     #[cfg(target_os = "macos")]
     {
         let zip = std::env::temp_dir().join(format!("Ledge-{ver}-{}.zip", std::process::id()));
-        let got = run(curl().arg("-o").arg(&zip).arg(&url)).and_then(|_| install(&zip, &ver));
+        let got = run(curl().args(MAX_TIME).arg("-o").arg(&zip).arg(&url)).and_then(|_| install(&zip, &ver));
         let _ = std::fs::remove_file(&zip);
         got?;
     }
@@ -149,7 +153,7 @@ fn update_from_github(app: &AppHandle) -> io::Result<bool> {
     {
         let exe = std::env::current_exe()?;
         let new = exe.with_extension("exe.new");
-        run(curl().arg("-o").arg(&new).arg(&url))?;
+        run(curl().args(MAX_TIME).arg("-o").arg(&new).arg(&url))?;
         install_exe(&exe, &new)?;
     }
     #[cfg(not(any(target_os = "macos", windows)))]

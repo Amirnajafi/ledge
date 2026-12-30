@@ -1,0 +1,4 @@
+# sherpa-onnx's prebuilt Windows libraries use the static C runtime; everything linked with them must too.
+# (tauri.conf.json turns off Tauri's own half-static setup, which excludes the library this needs.)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,199 @@
+// The T panel (live transcript) and Settings → Transcribe (models, language, folder). State → markup, like
+// panels.ts, except that lines are painted in place: they change every second while someone talks.
+import { icons } from "./icons";
+import { bytes, esc } from "./panels";
+
+export interface Line { id: number; speaker: string; at: number; text: string; live: boolean }
+export interface TranscribeStatus {
+  phase: "idle" | "loading" | "live" | "finishing";
+  elapsed: number;
+  warnings: string[];
+  error: string | null;
+  file: string | null;
+}
+export interface ModelInfo {
+  id: string;
+  name: string;
+  maker: string;
+  about: string;
+  bytes: number;
+  multilingual: boolean;
+  installed: boolean;
+  downloading: number | null;
+  unpacking: boolean;
+  error: string | null;
+}
+export interface TranscribeSnapshot { status: TranscribeStatus; lines: Line[]; models: ModelInfo[]; default_folder: string }
+/** Empty model = the first installed one; empty language = detect; empty folder = Documents. */
+export interface TranscribeSettings { model: string; language: string; folder: string }
+export interface TranscribeData {
+  status: TranscribeStatus;
+  lines: Line[];
+  models: ModelInfo[];
+  defaultFolder: string;
+  startedAt: number;
+  settings: TranscribeSettings;
+}
+
+export const NO_TRANSCRIPT: Omit<TranscribeData, "settings"> = {
+  status: { phase: "idle", elapsed: 0, warnings: [], error: null, file: null },
+  lines: [],
+  models: [],
+  defaultFolder: "",
+  startedAt: 0,
+};
+
+const LANGUAGES: [string, string][] = [
+  ["", "Detect"], ["ar", "Arabic"], ["zh", "Chinese"], ["nl", "Dutch"], ["en", "English"], ["fr", "French"], ["de", "German"],
+  ["he", "Hebrew"], ["hi", "Hindi"], ["id", "Indonesian"], ["it", "Italian"], ["ja", "Japanese"], ["ko", "Korean"], ["fa", "Persian"],
+  ["pl", "Polish"], ["pt", "Portuguese"], ["ru", "Russian"], ["es", "Spanish"], ["sv", "Swedish"], ["tr", "Turkish"], ["uk", "Ukrainian"],
+  ["ur", "Urdu"], ["vi", "Vietnamese"],
+];
+
+export function parseTranscribe(raw: string): TranscribeSettings {
+  let v: Partial<TranscribeSettings> = {};
+  try {
+    v = (JSON.parse(raw || "{}") as Partial<TranscribeSettings> | null) ?? {};
+  } catch {
+    /* corrupt: defaults */
+  }
+  const text = (x: unknown) => (typeof x === "string" ? x : "");
+  return { model: text(v.model), language: LANGUAGES.some(([id]) => id === v.language) ? text(v.language) : "", folder: text(v.folder) };
+}
+
+export const chosenModel = (d: TranscribeData): ModelInfo | undefined => {
+  const ready = d.models.filter((m) => m.installed);
+  return ready.find((m) => m.id === d.settings.model) ?? ready[0];
+};
+
+const two = (n: number): string => String(n).padStart(2, "0");
+
+function clock(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const rest = `${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${rest}` : rest;
+}
+
+export const timer = (d: TranscribeData): string => clock((Date.now() - d.startedAt) / 1000);
+
+/** Local date and time for the file name, without characters Windows forbids. */
+export const stamp = (d: Date): string =>
+  `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}.${two(d.getMinutes())}`;
+
+// ---------- the transcript ----------
+
+/** Neighbouring speakers get clearly different hues; "Me" keeps the accent colour. */
+const hue = (speaker: string): number => (255 + (Number(speaker.match(/\d+/)?.[0]) || 0) * 137) % 360;
+
+const lineHtml = (l: Line, same: boolean): string =>
+  `<div class="said${l.live ? " live" : ""}${same ? " same" : ""}" data-line="${l.id}" data-at="${l.at}" data-who="${esc(l.speaker)}" style="--hue:${hue(l.speaker)}">
+    <header><b>${esc(l.speaker || "…")}</b><span>${clock(l.at)}</span></header><p>${esc(l.text)}</p></div>`;
+
+const linesHtml = (lines: Line[]): string => lines.map((l, i) => lineHtml(l, i > 0 && lines[i - 1].speaker === l.speaker)).join("");
+
+const find = (list: HTMLElement, id: number) => list.querySelector<HTMLElement>(`[data-line="${id}"]`);
+
+/** Shows the name only where the speaker changes. */
+function relabel(el: Element | null): void {
+  if (!(el instanceof HTMLElement)) return;
+  const before = el.previousElementSibling as HTMLElement | null;
+  el.classList.toggle("same", !!before && before.dataset.who === el.dataset.who);
+}
+
+/** Adds or updates one line, keeping the list in time order. */
+export function paintLine(list: HTMLElement, l: Line): void {
+  removeLine(list, l.id);
+  let before = list.lastElementChild as HTMLElement | null;
+  while (before && Number(before.dataset.at) > l.at) before = before.previousElementSibling as HTMLElement | null;
+  if (before) before.insertAdjacentHTML("afterend", lineHtml(l, false));
+  else list.insertAdjacentHTML("afterbegin", lineHtml(l, false));
+  const el = find(list, l.id);
+  relabel(el);
+  relabel(el?.nextElementSibling ?? null);
+}
+
+export function removeLine(list: HTMLElement, id: number): void {
+  const el = find(list, id);
+  const next = el?.nextElementSibling ?? null;
+  el?.remove();
+  relabel(next);
+}
+
+// ---------- the T panel ----------
+
+const fileName = (path: string): string => path.split(/[\\/]/).pop() ?? path;
+
+export function transcribePanel(d: TranscribeData): string {
+  const { phase, warnings, error, file } = d.status;
+  const model = chosenModel(d);
+  const head = `<h2>Transcribe <small>${esc(model?.name ?? "")}</small></h2>`;
+  if (!model && phase === "idle") {
+    const busy = d.models.some((m) => m.downloading !== null || m.unpacking);
+    return `${head}<p class="hint">Turns a meeting into text, live: everything your computer plays, plus your own voice. It all happens on this computer.</p>
+      <button class="primary" data-transcribe="settings">${busy ? "Downloading a model…" : "Download a speech model first"}</button>`;
+  }
+  const button = {
+    idle: `<button class="primary" data-transcribe="start">Start transcribe</button>`,
+    loading: `<button class="primary" disabled>Getting ready…</button>`,
+    live: `<button class="primary" disabled><span class="rec"></span>Live… <span data-timer>${timer(d)}</span></button>`,
+    finishing: `<button class="primary" disabled>Finishing the last words…</button>`,
+  }[phase];
+  const notes = [...warnings.map((w) => `<p class="warn">${esc(w)}</p>`), error ? `<p class="warn error">${esc(error)}</p>` : ""].join("");
+  const empty = phase === "live" ? "Listening…" : phase === "loading" ? "Loading the model. Allow the microphone and system audio if macOS asks." : "";
+  const list = phase !== "idle" || d.lines.length ? `<div class="transcript" data-empty="${empty}">${linesHtml(d.lines)}</div>` : "";
+  let foot = `<p class="hint">Saves to ${esc(d.settings.folder || d.defaultFolder)} when you end it.</p>`;
+  if (phase === "live" || phase === "loading") foot = `<button class="danger-btn" data-transcribe="stop">End and save</button>`;
+  else if (phase === "finishing") foot = "";
+  else if (error && d.lines.length) foot = `<button class="danger-btn" data-transcribe="save">Save again</button>`;
+  else if (file) foot = `<div class="list"><button class="row" data-transcribe="reveal" title="Show the file"><span class="ico-sm">${icons.folder}</span>
+      <span class="xfer-body"><span class="name">Saved</span><span class="meta">${esc(fileName(file))}</span></span></button></div>`;
+  return `${head}${button}${notes}${list}${foot}`;
+}
+
+// ---------- Settings → Transcribe ----------
+
+const progress = (m: ModelInfo): [string, string] =>
+  m.unpacking ? ["Unpacking…", "scaleX(1)"] : [`${bytes(m.downloading ?? 0)} of ${bytes(m.bytes)}`, `scaleX(${(m.downloading ?? 0) / m.bytes})`];
+
+/** Moves the progress bars when nothing else changed. A redraw several times a second would swallow clicks. */
+export function paintProgress(root: HTMLElement, before: ModelInfo[], now: ModelInfo[]): boolean {
+  const shape = (ms: ModelInfo[]) => JSON.stringify(ms.map((m) => [m.id, m.installed, m.downloading !== null, m.unpacking, m.error]));
+  if (shape(before) !== shape(now)) return false;
+  for (const m of now.filter((x) => x.downloading !== null)) {
+    const row = root.querySelector(`[data-model-row="${m.id}"]`);
+    const [text, fill] = progress(m);
+    row?.querySelector("[data-model-meta]")?.replaceChildren(text);
+    row?.querySelector<HTMLElement>(".fill")?.style.setProperty("transform", fill);
+  }
+  return true;
+}
+
+function modelRow(m: ModelInfo, using: boolean): string {
+  const act = (what: string, label: string) => `<button class="perm-action" data-model="${m.id}" data-model-do="${what}">${label}</button>`;
+  const busy = m.downloading !== null || m.unpacking;
+  let meta = `${esc(m.about)} · ${bytes(m.bytes)}`;
+  let actions = act("download", "Download");
+  if (busy) {
+    meta = progress(m)[0];
+    actions = act("cancel", "Cancel");
+  } else if (m.installed) {
+    actions = `${using ? `<span class="perm-action">✓ In use</span>` : act("use", "Use")}
+      <button class="icon-btn" data-model="${m.id}" data-model-do="delete" title="Delete ${esc(m.name)}" aria-label="Delete ${esc(m.name)}">${icons.trash}</button>`;
+  }
+  const bar = busy ? `<span class="track"><span class="fill" style="transform:${progress(m)[1]}"></span></span>` : "";
+  const failed = m.error && !busy ? `<span class="meta failed">${esc(m.error)}</span>` : "";
+  return `<div class="model" data-model-row="${m.id}"><span class="xfer-body"><span class="name">${esc(m.name)} <small class="meta">${esc(m.maker)}</small></span>
+    <span class="meta" data-model-meta>${meta}</span>${bar}${failed}</span>${actions}</div>`;
+}
+
+export function transcribeTab(d: TranscribeData): string {
+  const using = chosenModel(d);
+  const options = LANGUAGES.map(([id, name]) => `<option value="${id}"${id === d.settings.language ? " selected" : ""}>${name}</option>`).join("");
+  const language = using?.multilingual ? `<h3>Language</h3><label class="pick-row"><span>Spoken language</span><select data-language>${options}</select></label>` : "";
+  return `<h3>Save transcripts in</h3>
+    <div class="list" style="flex:none"><button class="row" data-transcribe="folder"><span class="ico-sm">${icons.folder}</span>
+      <span class="xfer-body"><span class="name" title="${esc(d.settings.folder || d.defaultFolder)}">${esc(d.settings.folder || d.defaultFolder)}</span></span><span class="perm-action">Choose…</span></button></div>
+    ${language}
+    <h3>Models</h3><div class="list models">${d.models.map((m) => modelRow(m, m.id === using?.id)).join("")}</div>
+    <p class="hint">Models run on this computer. No sound or text leaves it.</p>`;
+}

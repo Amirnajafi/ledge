@@ -136,12 +136,17 @@ pub fn files_reveal(app: AppHandle, path: String) -> Result<(), String> {
     if !p.starts_with(&dl) {
         return Err("can only reveal files in Downloads".into());
     }
+    show_in_folder(&p)
+}
+
+pub fn show_in_folder(p: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg("-R").arg(&p).status();
+    let status = std::process::Command::new("open").arg("-R").arg(p).status();
+    // canonical Windows paths start with \\?\, which Explorer doesn't understand
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).status();
+    let status = std::process::Command::new("explorer").arg(format!("/select,{}", p.display().to_string().trim_start_matches(r"\\?\"))).status();
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let status = std::process::Command::new("xdg-open").arg(&dl).status();
+    let status = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(p)).status();
     status.map(|_| ()).map_err(|e| e.to_string())
 }
 

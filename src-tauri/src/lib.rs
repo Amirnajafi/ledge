@@ -15,6 +15,7 @@ mod multitouch;
 mod permissions;
 mod sync;
 mod trackpad;
+mod transcribe;
 mod tray;
 mod update;
 
@@ -69,6 +70,12 @@ pub fn run() {
             sync::settings_push,
             sync::update_from,
             update::update_check,
+            transcribe::transcribe_state,
+            transcribe::transcribe_start,
+            transcribe::transcribe_stop,
+            transcribe::transcribe_save,
+            transcribe::transcribe_reveal,
+            transcribe::transcribe_model,
             files::files_reveal,
             permissions::permissions,
             permissions::permission_open,

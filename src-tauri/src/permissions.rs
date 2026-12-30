@@ -12,6 +12,11 @@ pub struct Permission {
     pub status: &'static str,
 }
 
+/// Whether the microphone may be used; shows macOS's prompt the first time. Blocks: not for the main thread.
+pub fn ask_microphone() -> bool {
+    imp::ask_microphone()
+}
+
 #[tauri::command]
 pub fn permissions(app: AppHandle) -> Vec<Permission> {
     imp::list(&app)
@@ -83,6 +88,8 @@ mod imp {
     pub fn pane(id: &str) -> Option<&'static str> {
         Some(match id {
             "camera" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
+            "microphone" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+            "system-audio" => "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
             "accessibility" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
             "downloads" => "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders",
             "automation" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
@@ -93,17 +100,36 @@ mod imp {
     /// Shows the system prompt where macOS still can. false = nothing to prompt, open Settings instead.
     pub fn prompt(app: &AppHandle, id: &str) -> bool {
         use tauri::Emitter;
-        if id != "camera" || camera_status() != "not-asked" {
+        let media = match id {
+            "camera" => VIDEO,
+            "microphone" => AUDIO,
+            _ => return false,
+        };
+        if media_status(media) != "not-asked" {
             return false;
         }
-        let Some(cls) = AnyClass::get(c"AVCaptureDevice") else { return false };
-        let video = NSString::from_str("vide"); // AVMediaTypeVideo
         let app = app.clone();
-        let done = block2::RcBlock::new(move |_granted: objc2::runtime::Bool| {
-            let _ = app.emit("permissions", ());
-        });
-        let _: () = unsafe { msg_send![cls, requestAccessForMediaType: &*video, completionHandler: &*done] };
+        ask(media, move |_| drop(app.emit("permissions", ())))
+    }
+
+    /// Shows the system prompt; `done` gets the answer on some other thread.
+    fn ask(media: &str, done: impl Fn(bool) + 'static) -> bool {
+        let Some(cls) = AnyClass::get(c"AVCaptureDevice") else { return false };
+        let media = NSString::from_str(media);
+        let done = block2::RcBlock::new(move |granted: objc2::runtime::Bool| done(granted.as_bool()));
+        let _: () = unsafe { msg_send![cls, requestAccessForMediaType: &*media, completionHandler: &*done] };
         true
+    }
+
+    /// Whether the microphone may be used, asking (and waiting for the answer) the first time.
+    pub fn ask_microphone() -> bool {
+        if media_status(AUDIO) == "not-asked" {
+            let (tx, rx) = std::sync::mpsc::channel();
+            if ask(AUDIO, move |granted| _ = tx.send(granted)) {
+                return rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or(false);
+            }
+        }
+        media_status(AUDIO) != "denied"
     }
 
     pub fn register(id: &str) {
@@ -113,8 +139,15 @@ mod imp {
     }
 
     pub fn camera_status() -> &'static str {
+        media_status(VIDEO)
+    }
+
+    const VIDEO: &str = "vide"; // AVMediaTypeVideo
+    const AUDIO: &str = "soun"; // AVMediaTypeAudio
+
+    fn media_status(media: &str) -> &'static str {
         let Some(cls) = AnyClass::get(c"AVCaptureDevice") else { return "unknown" };
-        let video = NSString::from_str("vide"); // AVMediaTypeVideo
+        let video = NSString::from_str(media);
         let status: isize = unsafe { msg_send![cls, authorizationStatusForMediaType: &*video as *const NSString as *const AnyObject] };
         match status {
             0 => "not-asked",
@@ -160,6 +193,9 @@ mod imp {
     pub fn list(app: &AppHandle) -> Vec<Permission> {
         vec![
             Permission { id: "camera", name: "Camera", why: "Live preview in the camera panel", status: camera_status() },
+            Permission { id: "microphone", name: "Microphone", why: "Your side of a transcript", status: media_status(AUDIO) },
+            // macOS has no way to ask whether this one is granted
+            Permission { id: "system-audio", name: "System audio recording", why: "The other side of a transcript", status: "unknown" },
             Permission { id: "accessibility", name: "Accessibility", why: "Play / pause / next media keys", status: accessibility_status() },
             Permission { id: "downloads", name: "Downloads folder", why: "Save files sent from your devices", status: downloads(app) },
             Permission { id: "automation", name: "Control Chrome", why: "Camera on/off in Google Meet", status: automation_status() },
@@ -175,11 +211,16 @@ mod imp {
     pub fn pane(id: &str) -> Option<&'static str> {
         match id {
             "camera" => Some("ms-settings:privacy-webcam"),
+            "microphone" => Some("ms-settings:privacy-microphone"),
             _ => None,
         }
     }
 
     pub fn register(_id: &str) {}
+
+    pub fn ask_microphone() -> bool {
+        true // Windows has no prompt for desktop apps; a blocked microphone fails to open
+    }
 
     pub fn prompt(_app: &AppHandle, _id: &str) -> bool {
         false
@@ -187,7 +228,10 @@ mod imp {
 
     pub fn list(_app: &AppHandle) -> Vec<Permission> {
         // shortcut: Windows only gates the camera; status isn't readable without WinRT, so it shows "unknown"
-        vec![Permission { id: "camera", name: "Camera", why: "Live preview in the camera panel", status: "unknown" }]
+        vec![
+            Permission { id: "camera", name: "Camera", why: "Live preview in the camera panel", status: "unknown" },
+            Permission { id: "microphone", name: "Microphone", why: "Your side of a transcript", status: "unknown" },
+        ]
     }
 }
 

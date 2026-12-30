@@ -6,7 +6,7 @@
 
 <p align="center">
   A small floating dock for the edge of your screen: mic and speaker mute, media keys, a Google Meet camera switch,
-  on-screen pen, Bluetooth batteries, and clipboard and file sharing between your own computers over Tailscale.
+  on-screen pen, live meeting transcription, Bluetooth batteries, and clipboard and file sharing between your own computers over Tailscale.
 </p>
 
 <p align="center">
@@ -34,6 +34,7 @@ When it's collapsed, drag the tab itself.
 | **Meet camera** | Turn your camera on or off in the Google Meet call, wherever its tab is | Camera mirror |
 | **Clipboard** | Copied text appears on your other computers | Sync on/off, devices |
 | **Files** | Send files to another of your computers' Downloads folder | — |
+| **Transcribe** | Live transcript of everything your computer plays plus your own voice, saved as Markdown | Speech models, language, folder |
 
 Plus:
 
@@ -60,6 +61,7 @@ Download the latest build from [Releases](https://github.com/Amirnajafi/ledge/re
    - **Accessibility**: media keys and trackpad gestures.
    - **Camera**: the mirror.
    - **Automation → Google Chrome**: the Meet camera switch.
+   - **Microphone** and **Screen & System Audio Recording**: transcribing.
 
    For the Meet switch, also turn on **View → Developer → Allow JavaScript from Apple Events** in Chrome.
 
@@ -78,8 +80,30 @@ To start Ledge at login, put a shortcut to it in `shell:startup`.
 | Mic / speaker mute and device picker | ✓ | ✓ |
 | Media keys, pen, Meet camera | ✓ | ✓ |
 | Clipboard, files, settings sync over Tailscale | ✓ | ✓ |
+| Transcription | ✓ (computer audio needs macOS 14.2+) | ✓ |
 | Bluetooth batteries | ✓ | — |
 | Magic Mouse and trackpad gestures | ✓ | — |
+
+## Transcription
+
+Click **T**, then **Start transcribe**. Text appears as people talk, labelled *Me*, *Speaker 1*, *Speaker 2* and so on.
+**End and save** writes a Markdown file to the folder you chose in Settings → Transcribe (Documents by default); it's also saved every few seconds while you record.
+
+The first time, download a speech model in Settings → Transcribe. Everything runs on your computer: no sound or text leaves it, and the sound is never stored.
+
+| Model | Languages | Speed | Download |
+|---|---|---|---|
+| NVIDIA Parakeet v3 (recommended) | 25 European | Very fast | 466 MB |
+| NVIDIA Parakeet v2 | English | Very fast | 460 MB |
+| Whisper Large v3 Turbo | 99 | Needs a fast computer | 538 MB |
+| Whisper Small | 99 | Medium | 610 MB |
+| Whisper Base | 99 | Fast, less accurate | 198 MB |
+
+- Speakers are told apart by voice, so expect a wrong label now and then on very short replies or when people talk over each other.
+- *Me* is the first voice your microphone hears.
+- Tell people when you transcribe them; in many places the law requires it.
+
+The models come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project's releases, and Ledge checks each download against a fixed checksum.
 
 ## Clipboard and file sharing
 
@@ -155,7 +179,7 @@ The script needs a clean working tree and `gh auth login`.
 
 ```
 src/            UI: toolbar, panels, settings (TypeScript, no framework)
-src-tauri/src/  native side: audio, media keys, Meet, pen overlay, Tailscale sync, updates (Rust)
+src-tauri/src/  native side: audio, media keys, transcription, Meet, pen overlay, Tailscale sync, updates (Rust)
 brand/          icon source (ledge-icon.svg) → npx tauri icon brand/ledge-icon.png
 scripts/        release.sh
 ```

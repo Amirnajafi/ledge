@@ -482,6 +482,9 @@ pub fn files_send(app: AppHandle, sync: State<'_, Arc<Sync>>, ip: String, paths:
 /// Download the newer Ledge from `ip`, verify it, then quit so the swap script can relaunch us.
 #[tauri::command(async)]
 pub fn update_from(app: AppHandle, sync: State<'_, Arc<Sync>>, ip: String) -> Result<(), String> {
+    if crate::transcribe::busy() {
+        return Err("End the transcription first: updating restarts Ledge".into());
+    }
     let offer = sync.snapshot().update.filter(|p| p.ip == ip).ok_or("No newer Ledge on that device")?;
     let ver = offer.version.unwrap_or_default();
     let s = open(&ip, &Msg::GetUpdate { from: sync.my_name() }, FILE_IO_TIMEOUT).map_err(|e| e.to_string())?;

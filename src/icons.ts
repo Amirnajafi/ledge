@@ -29,6 +29,7 @@ export const icons = {
   bluetooth: svg(`<path d="M7 7.5l10 9-5 4.5V3l5 4.5-10 9"/>`),
   pen: svg(`<path d="M15.5 4.5l4 4L9 19l-5 1 1-5z" fill="currentColor" fill-opacity=".14"/><path d="M13.5 6.5l4 4"/>`),
   sun: svg(`<circle cx="12" cy="12" r="3.6" fill="currentColor" fill-opacity=".18"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/>`),
+  moon: svg(`<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" fill="currentColor" fill-opacity=".18"/>`),
   keyboard: svg(`<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9"/>`),
   mouse: svg(`<rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 6.5v3"/>`),
   trackpad: svg(`<rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 15.5h19" stroke-opacity=".45"/>`),

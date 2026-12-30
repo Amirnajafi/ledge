@@ -1,5 +1,5 @@
-// The drawing overlay window: strokes live until the pen is switched off (the window closes).
-// Right-click undoes the last stroke.
+// The drawing overlay, one window per monitor: strokes live until the pen is switched off (the window closes).
+// Right-click undoes the last stroke on that monitor.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 

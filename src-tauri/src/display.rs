@@ -1,6 +1,14 @@
-//! Screens: which one is active (under the pointer) and its brightness.
+//! Screens: which one is active (under the pointer), its brightness and its warmth (less blue light).
 //! Apple screens (built-in, Studio Display) get real backlight control through DisplayServices;
 //! any other monitor is dimmed in software with its gamma table, so every screen responds.
+//! Warmth always uses the gamma table, on every screen. macOS restores the tables when Ledge quits.
+
+/// How much of red, green and blue is left at `warmth` 0 (neutral) … 1 (candle-like, very little blue).
+#[cfg(any(target_os = "macos", test))]
+fn tint(warmth: f64) -> [f32; 3] {
+    let w = warmth.clamp(0.0, 1.0) as f32;
+    [1.0, 1.0 - 0.35 * w, 1.0 - 0.7 * w]
+}
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -50,7 +58,26 @@ mod imp {
     /// Never dim a monitor to black: you'd have nothing to slide back up with.
     const MIN_GAMMA: f32 = 0.12;
 
-    static SOFT: Mutex<Option<HashMap<u32, f64>>> = Mutex::new(None);
+    /// What the gamma table adds to a screen: software dimming and warmth share the one table.
+    #[derive(Clone, Copy)]
+    struct Look {
+        dim: f64,
+        warmth: f64,
+    }
+    const PLAIN: Look = Look { dim: 1.0, warmth: 0.0 };
+
+    static LOOKS: Mutex<Option<HashMap<u32, Look>>> = Mutex::new(None);
+
+    fn look(id: u32) -> Look {
+        LOOKS.lock().unwrap().as_ref().and_then(|m| m.get(&id).copied()).unwrap_or(PLAIN)
+    }
+
+    fn set_look(id: u32, l: Look) {
+        let max = MIN_GAMMA + (1.0 - MIN_GAMMA) * l.dim as f32;
+        let [r, g, b] = super::tint(l.warmth).map(|c| c * max);
+        unsafe { CGSetDisplayTransferByFormula(id, 0.0, r, 1.0, 0.0, g, 1.0, 0.0, b, 1.0) };
+        LOOKS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, l);
+    }
 
     fn backlight() -> Option<&'static Backlight> {
         static B: OnceLock<Option<Backlight>> = OnceLock::new();
@@ -89,7 +116,7 @@ mod imp {
     }
 
     pub fn brightness(id: u32) -> f64 {
-        hardware_level(id).unwrap_or_else(|| SOFT.lock().unwrap().as_ref().and_then(|m| m.get(&id).copied()).unwrap_or(1.0))
+        hardware_level(id).unwrap_or_else(|| look(id).dim)
     }
 
     pub fn set_brightness(id: u32, v: f64) {
@@ -102,21 +129,30 @@ mod imp {
         }
         // shortcut: gamma dimming can't go above the monitor's own brightness; real DDC/CI control
         // (IOAVService on Apple silicon) is the upgrade if that matters
-        let max = MIN_GAMMA + (1.0 - MIN_GAMMA) * v as f32;
-        unsafe { CGSetDisplayTransferByFormula(id, 0.0, max, 1.0, 0.0, max, 1.0, 0.0, max, 1.0) };
-        SOFT.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, v);
+        set_look(id, Look { dim: v, ..look(id) });
+    }
+
+    pub fn warmth(id: u32) -> f64 {
+        look(id).warmth
+    }
+
+    pub fn set_warmth(id: u32, v: f64) {
+        set_look(id, Look { warmth: v.clamp(0.0, 1.0), ..look(id) });
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod imp {
-    pub fn active() -> u32 {
-        0
-    }
-    pub fn brightness(_id: u32) -> f64 {
-        1.0
-    }
-    pub fn set_brightness(_id: u32, _v: f64) {}
-}
+#[cfg(target_os = "macos")]
+pub use imp::{active, brightness, set_brightness, set_warmth, warmth};
 
-pub use imp::{active, brightness, set_brightness};
+#[cfg(test)]
+mod tests {
+    use super::tint;
+
+    #[test]
+    fn warmth_removes_blue_first_and_never_all_of_it() {
+        assert_eq!(tint(0.0), [1.0, 1.0, 1.0]);
+        let [r, g, b] = tint(1.0);
+        assert!(r == 1.0 && g < r && b < g && b > 0.2);
+        assert_eq!(tint(5.0), tint(1.0));
+    }
+}

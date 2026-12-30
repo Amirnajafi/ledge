@@ -3,9 +3,10 @@ import type { AudioKind, AudioState, Battery, Edge, MouseSettings, PenStyle, Per
 import { icons } from "./icons";
 import { ACTIONS, pretty, type ActionId, type Shortcuts } from "./shortcuts";
 import { trackpadTab, type PadSettings, type PadZone } from "./trackpad-ui";
+import { transcribePanel, transcribeTab, type TranscribeData } from "./transcribe";
 import { toolbarTab, type ToolbarLayout } from "./toolbar";
 
-export type SettingsTab = "general" | "toolbar" | "shortcuts" | "mouse" | "trackpad" | "draw" | "permissions" | "about";
+export type SettingsTab = "general" | "toolbar" | "shortcuts" | "mouse" | "trackpad" | "draw" | "transcribe" | "permissions" | "about";
 export const SETTINGS_TABS: [SettingsTab, string, string][] = [
   ["general", "General", icons.sliders],
   ["toolbar", "Toolbar", icons.grip],
@@ -13,6 +14,7 @@ export const SETTINGS_TABS: [SettingsTab, string, string][] = [
   ["mouse", "Mouse", icons.mouse],
   ["trackpad", "Trackpad", icons.trackpad],
   ["draw", "Pen", icons.pen],
+  ["transcribe", "Transcribe", icons.transcribe],
   ["permissions", "Privacy", icons.shield],
   ["about", "About", icons.info],
 ];
@@ -37,7 +39,7 @@ function penTab(p: PenStyle, drawing: boolean): string {
     <p class="hint">Draw on any screen, or straight across from one to the next. Right-click undoes the last stroke. Turning the pen off clears the screen. The dock stays on top so you can always switch it off.</p>`;
 }
 
-export type PanelId = "mic" | "speaker" | "bluetooth" | "media" | "camera" | "clipboard" | "files" | "settings" | "notice";
+export type PanelId = "mic" | "speaker" | "bluetooth" | "media" | "camera" | "clipboard" | "files" | "transcribe" | "settings" | "notice";
 
 export const BATTERY_LOW = 20;
 export const BATTERY_CRITICAL = 10;
@@ -55,7 +57,7 @@ function bluetoothPanel(list: Battery[] | null): string {
     <div class="list">${rows || `<p class="hint row">No accessories reporting a battery</p>`}</div>`;
 }
 
-const esc = (s: string): string =>
+export const esc = (s: string): string =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
 
 function ago(at: number): string {
@@ -266,6 +268,7 @@ function settingsPanel(d: PanelData): string {
     mouse: () => mouseSection(d.mouse, d.mice),
     trackpad: () => trackpadTab(d.trackpad, d.padZone, d.pads, d.padRecording, !!d.perms?.some((p) => p.id === "accessibility" && p.status === "denied")),
     draw: () => penTab(d.pen, d.drawing),
+    transcribe: () => transcribeTab(d.transcribe),
     permissions: () => permissionsList(d.perms),
     about: () => aboutTab(d.sync, d.updateMsg),
   };
@@ -274,7 +277,7 @@ function settingsPanel(d: PanelData): string {
     <div class="tab-body" role="tabpanel">${body[d.tab]()}</div>`;
 }
 
-export interface PanelData { audio: AudioState | null; sync: SyncSnapshot | null; edge: Edge; notice: string; camBig: boolean; filesTarget: string | null; transfers: Transfer[]; perms: Permission[] | null; prefs: Record<AudioKind, string>; shortcuts: Shortcuts; recording: ActionId | null; mouse: MouseSettings; mice: number | null; tab: SettingsTab; trackpad: PadSettings; padZone: PadZone; padRecording: boolean; pads: number | null; pen: PenStyle; drawing: boolean; batteries: Battery[] | null; toolbar: ToolbarLayout; updateMsg: string }
+export interface PanelData { audio: AudioState | null; sync: SyncSnapshot | null; edge: Edge; notice: string; camBig: boolean; filesTarget: string | null; transfers: Transfer[]; perms: Permission[] | null; prefs: Record<AudioKind, string>; shortcuts: Shortcuts; recording: ActionId | null; mouse: MouseSettings; mice: number | null; tab: SettingsTab; trackpad: PadSettings; padZone: PadZone; padRecording: boolean; pads: number | null; pen: PenStyle; drawing: boolean; batteries: Battery[] | null; toolbar: ToolbarLayout; transcribe: TranscribeData; updateMsg: string }
 
 export function panelHtml(id: PanelId, d: PanelData): string {
   switch (id) {
@@ -291,6 +294,8 @@ export function panelHtml(id: PanelId, d: PanelData): string {
       return clipboardPanel(d.sync);
     case "files":
       return filesPanel(d.sync, d.filesTarget, d.transfers);
+    case "transcribe":
+      return transcribePanel(d.transcribe);
     case "settings":
       return settingsPanel(d);
     case "notice":

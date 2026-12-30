@@ -1,7 +1,7 @@
 // Which tools the bar shows and in what order (Settings → Toolbar). Collapse, settings and the grip stay fixed.
 import { icons } from "./icons";
 
-export type ToolId = "mic" | "speaker" | "pen" | "bluetooth" | "media" | "camera" | "clipboard" | "files";
+export type ToolId = "mic" | "speaker" | "pen" | "bluetooth" | "media" | "camera" | "clipboard" | "files" | "transcribe";
 export const TOOLS: [ToolId, string, keyof typeof icons][] = [
   ["mic", "Microphone", "mic"],
   ["speaker", "Speaker", "speaker"],
@@ -11,6 +11,7 @@ export const TOOLS: [ToolId, string, keyof typeof icons][] = [
   ["camera", "Meet camera", "camera"],
   ["clipboard", "Clipboard sync", "clipboard"],
   ["files", "Send files", "files"],
+  ["transcribe", "Transcribe", "transcribe"],
 ];
 export interface ToolbarLayout { order: ToolId[]; hidden: ToolId[] }
 

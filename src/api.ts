@@ -1,4 +1,5 @@
 // Typed wrappers around the Rust commands in src-tauri/src.
+import type { TranscribeSnapshot } from "./transcribe";
 import type { padForRust } from "./trackpad-ui";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -58,6 +59,14 @@ export const api = {
   reveal: (path: string): Promise<void> => invoke("files_reveal", { path }),
   permissions: (): Promise<Permission[]> => invoke("permissions"),
   openPermission: (id: string): Promise<void> => invoke("permission_open", { id }),
+  transcribe: (): Promise<TranscribeSnapshot> => invoke("transcribe_state"),
+  /** `title` (local date and time) names the file; an empty folder means Documents. */
+  transcribeStart: (model: string, language: string, folder: string, title: string): Promise<void> =>
+    invoke("transcribe_start", { model, language, folder, title }),
+  transcribeStop: (): Promise<void> => invoke("transcribe_stop"),
+  transcribeSave: (folder: string): Promise<void> => invoke("transcribe_save", { folder }),
+  transcribeReveal: (): Promise<void> => invoke("transcribe_reveal"),
+  transcribeModel: (id: string, action: "download" | "cancel" | "delete"): Promise<void> => invoke("transcribe_model", { id, action }),
   quit: (): Promise<void> => invoke("quit"),
 };
 

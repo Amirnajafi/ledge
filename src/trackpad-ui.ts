@@ -6,9 +6,14 @@ export type PadSlide = "off" | "volume" | "brightness" | "warmth" | "tracks";
 export type PadSide = "left" | "right" | "top" | "bottom";
 export type PadZone = PadSide | "c0" | "c1" | "c2" | "c3"; // corners: top-left, top-right, bottom-left, bottom-right
 export type PadCorner = ActionId | "";
-export interface PadSettings { left: PadSlide; right: PadSlide; top: PadSlide; bottom: PadSlide; corners: PadCorner[] }
+export interface PadSettings { left: PadSlide; right: PadSlide; top: PadSlide; bottom: PadSlide; corners: PadCorner[]; hold: number }
 
-export const PAD_DEFAULTS: PadSettings = { left: "off", right: "off", top: "off", bottom: "off", corners: ["", "", "", ""] };
+export const PAD_DEFAULTS: PadSettings = { left: "off", right: "off", top: "off", bottom: "off", corners: ["", "", "", ""], hold: 0 };
+
+// Keys that must be held for gestures to run, as the bits Rust's TrackpadSettings::hold expects.
+const HOLD_KEYS: [string, number, string][] = [["Control", 1, "⌃"], ["Alt", 2, "⌥"], ["Shift", 4, "⇧"], ["Meta", 8, "⌘"]];
+export const holdBit = (key: string): number => HOLD_KEYS.find(([k]) => k === key)?.[1] ?? 0;
+export const holdLabel = (hold: number): string => HOLD_KEYS.filter(([, bit]) => hold & bit).map(([, , sym]) => sym).join("");
 
 const SIDES: PadSide[] = ["left", "right", "top", "bottom"];
 const CORNERS = ["c0", "c1", "c2", "c3"] as const;
@@ -50,6 +55,7 @@ export function parsePad(raw: string): PadSettings {
       top: slide(v.top),
       bottom: slide(v.bottom),
       corners: [0, 1, 2, 3].map((i) => corner(corners[i])),
+      hold: typeof v.hold === "number" ? v.hold & 15 : 0,
     };
   } catch {
     return PAD_DEFAULTS;
@@ -58,7 +64,7 @@ export function parsePad(raw: string): PadSettings {
 
 /** The shape Rust's TrackpadSettings expects. */
 export function padForRust(p: PadSettings) {
-  return { left: p.left, right: p.right, top: p.top, bottom: p.bottom, corners: p.corners.map((c) => c !== "") };
+  return { left: p.left, right: p.right, top: p.top, bottom: p.bottom, corners: p.corners.map((c) => c !== ""), hold: p.hold };
 }
 
 /** New settings with `zone` set to `value` (a PadSlide for edges, an ActionId or "" for corners). */
@@ -80,10 +86,11 @@ function zoneButton(p: PadSettings, zone: PadZone, selected: PadZone): string {
 function editor(p: PadSettings, zone: PadZone): string {
   if (isSide(zone)) {
     const dir = zone === "left" || zone === "right" ? "slide up / down" : "slide left / right";
+    const where = p.hold ? `hold ${holdLabel(p.hold)} and ${dir} anywhere in the ${zone} half` : dir;
     const chips = (Object.keys(SLIDES) as PadSlide[])
       .map((s) => `<button class="chip" data-pad-value="${s}" aria-pressed="${p[zone] === s}">${SLIDES[s].icon}${SLIDES[s].label}</button>`)
       .join("");
-    return `<p class="pad-title"><b>${zone[0].toUpperCase()}${zone.slice(1)} edge</b> · ${dir}</p><div class="chips">${chips}</div>`;
+    return `<p class="pad-title"><b>${zone[0].toUpperCase()}${zone.slice(1)} edge</b> · ${where}</p><div class="chips">${chips}</div>`;
   }
   const cur = p.corners[cornerIndex(zone)];
   const chips = [`<button class="chip" data-pad-value="" aria-pressed="${cur === ""}">Off</button>`]
@@ -91,13 +98,24 @@ function editor(p: PadSettings, zone: PadZone): string {
       ACTIONS.map(({ id }) => `<button class="chip" data-pad-value="${id}" aria-pressed="${cur === id}">${CORNER_ACTIONS[id].icon}${CORNER_ACTIONS[id].label}</button>`),
     )
     .join("");
-  return `<p class="pad-title"><b>${CORNER_NAMES[cornerIndex(zone)]}</b> · double-tap</p><div class="chips">${chips}</div>`;
+  return `<p class="pad-title"><b>${CORNER_NAMES[cornerIndex(zone)]}</b> · ${p.hold ? `hold ${holdLabel(p.hold)} and ` : ""}double-tap</p><div class="chips">${chips}</div>`;
 }
 
-export function trackpadTab(p: PadSettings, zone: PadZone, pads: number | null): string {
+function holdRow(hold: number, recording: boolean): string {
+  const keys = recording ? "Press keys…" : hold ? holdLabel(hold) : "Record";
+  const sub = recording ? "Press ⌃ ⌥ ⇧ or ⌘, then let go · Esc cancels · Delete removes" : "Gestures only work while you hold it";
+  return `<div class="list"><button class="row shortcut${recording ? " recording" : ""}" data-pad-hold aria-pressed="${recording}">
+    <span class="name">Hold key<small>${sub}</small></span><kbd class="${hold || recording ? "" : "empty"}">${keys}</kbd></button></div>`;
+}
+
+export function trackpadTab(p: PadSettings, zone: PadZone, pads: number | null, recording: boolean, blocked: boolean): string {
   const zones = [...SIDES, ...CORNERS].map((z) => zoneButton(p, z, zone)).join("");
-  const status = pads === null ? "" : pads ? "" : `<p class="hint">No trackpad found.</p>`;
-  return `<div class="pad"><div class="pad-surface">${zones}<span class="pad-mark">Pick an edge or a corner</span></div></div>
+  const status = pads === 0 ? `<p class="hint">No trackpad found.</p>` : "";
+  const access = blocked
+    ? `<div class="list"><button class="row perm denied" data-perm="accessibility" data-status="denied"><span class="dot perm-dot"></span>
+        <span class="xfer-body"><span class="name">Allow Accessibility</span><span class="meta">Gestures may not work without it. Already on? Remove Ledge from the list, then allow it again</span></span></button></div>`
+    : "";
+  return `${access}${holdRow(p.hold, recording)}<div class="pad"><div class="pad-surface">${zones}<span class="pad-mark">Pick an edge or a corner</span></div></div>
     ${editor(p, zone)}${status}
-    <p class="hint">Slides only start when you move along the edge, so moving the pointer still works. Brightness and blue light change the screen the pointer is on; slide up or right for brighter or warmer.</p>`;
+    <p class="hint">${p.hold ? "Without the hold key the trackpad works as usual." : "Slides only start when you move along the edge, so moving the pointer still works."} Brightness and blue light change the screen the pointer is on; slide up or right for brighter or warmer.</p>`;
 }

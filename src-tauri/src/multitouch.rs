@@ -57,6 +57,8 @@ pub struct Mt {
     family: unsafe extern "C" fn(Dev, *mut i32) -> i32,
     built_in: unsafe extern "C" fn(Dev) -> bool,
     dims: unsafe extern "C" fn(Dev, *mut i32, *mut i32) -> i32,
+    id: unsafe extern "C" fn(Dev, *mut u64) -> i32,
+    running: unsafe extern "C" fn(Dev) -> bool,
 }
 
 unsafe extern "C" {
@@ -96,9 +98,17 @@ pub fn mt() -> Option<&'static Mt> {
             family: std::mem::transmute(sym(c"MTDeviceGetFamilyID")?),
             built_in: std::mem::transmute(sym(c"MTDeviceIsBuiltIn")?),
             dims: std::mem::transmute(sym(c"MTDeviceGetSensorSurfaceDimensions")?),
+            id: std::mem::transmute(sym(c"MTDeviceGetDeviceID")?),
+            running: std::mem::transmute(sym(c"MTDeviceIsRunning")?),
         })
     })
     .as_ref()
+}
+
+fn device_id(mt: &Mt, d: Dev) -> u64 {
+    let mut id = 0;
+    unsafe { (mt.id)(d, &mut id) };
+    id
 }
 
 pub fn is_magic_mouse(mt: &Mt, d: Dev) -> bool {
@@ -116,11 +126,14 @@ pub fn is_trackpad(mt: &Mt, d: Dev) -> bool {
 
 /// Keeps `cb` registered on every device `want` accepts, in a background thread. Re-scans every
 /// few seconds (Bluetooth devices come and go) and after sleep, which silently kills callbacks.
+/// Devices are compared by id, not count: one can leave as another arrives. A trackpad that dropped
+/// and came back between two scans keeps its id, but our handle to it has stopped running.
 pub fn watch(name: &'static str, want: fn(&Mt, Dev) -> bool, cb: Callback, connected: &'static AtomicUsize) {
     let Some(mt) = mt() else { return };
     std::thread::spawn(move || {
         let mut list: *const c_void = std::ptr::null();
         let mut devs: Vec<usize> = Vec::new();
+        let mut ids: Vec<u64> = Vec::new();
         let mut last_tick = Instant::now();
         loop {
             let slept = last_tick.elapsed() > RESCAN * 4;
@@ -130,7 +143,10 @@ pub fn watch(name: &'static str, want: fn(&Mt, Dev) -> bool, cb: Callback, conne
                 .map(|i| unsafe { CFArrayGetValueAtIndex(fresh, i) } as usize)
                 .filter(|d| want(mt, *d as Dev))
                 .collect();
-            if found.len() != devs.len() || slept {
+            let mut found_ids: Vec<u64> = found.iter().map(|d| device_id(mt, *d as Dev)).collect();
+            found_ids.sort_unstable();
+            let stopped = devs.iter().any(|d| !unsafe { (mt.running)(*d as Dev) });
+            if found_ids != ids || stopped || slept {
                 for d in devs.drain(..) {
                     unsafe {
                         (mt.unregister)(d as Dev, cb);
@@ -146,7 +162,10 @@ pub fn watch(name: &'static str, want: fn(&Mt, Dev) -> bool, cb: Callback, conne
                         (mt.start)(*d as Dev, 0);
                     }
                 }
-                eprintln!("[multitouch] {name}: listening to {} device(s)", found.len());
+                if found_ids != ids {
+                    crate::diag::log(&format!("{name}: listening to {} device(s)", found.len()));
+                }
+                ids = found_ids;
                 list = fresh;
                 devs = found;
                 connected.store(devs.len(), Ordering::SeqCst);

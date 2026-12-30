@@ -75,11 +75,23 @@ fn open_all(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Tells a page where its monitor sits in the desktop, so a stroke can run on from one screen to the
+/// next: desktop = origin + page × unit. macOS lays monitors out in points, Windows in pixels.
+fn origin_script(x: f64, y: f64, monitor: &Monitor) -> String {
+    let (x, y, unit) = if cfg!(target_os = "macos") {
+        (x, y, 1.0)
+    } else {
+        (monitor.position().x as f64, monitor.position().y as f64, monitor.scale_factor())
+    };
+    format!("window.__ledgeOrigin = {{ x: {x}, y: {y}, unit: {unit} }};")
+}
+
 fn build(app: &AppHandle, index: usize, monitor: &Monitor) -> Result<WebviewWindow, String> {
     let scale = monitor.scale_factor();
     let pos = monitor.position().to_logical::<f64>(scale);
     let size = monitor.size().to_logical::<f64>(scale);
     let w = WebviewWindowBuilder::new(app, format!("{LABEL}{index}"), WebviewUrl::App("draw.html".into()))
+        .initialization_script(origin_script(pos.x, pos.y, monitor))
         .title("Ledge Draw")
         .transparent(true)
         .decorations(false)

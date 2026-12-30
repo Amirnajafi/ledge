@@ -34,7 +34,7 @@ function penTab(p: PenStyle, drawing: boolean): string {
     <div class="list"><button class="row toggle" role="switch" aria-checked="${p.highlighter}" data-pen-hl>
       <span class="name">Highlighter<small>Wide, see-through strokes for marking text</small></span><span class="knob"></span></button></div>
     <button class="switch" role="switch" aria-checked="${drawing}" data-action="pen"><span>${drawing ? "Drawing on screen" : "Start drawing"}</span><span class="knob"></span></button>
-    <p class="hint">Draws on every screen. Right-click undoes the last stroke on that screen. Turning the pen off clears the screen. The dock stays on top so you can always switch it off.</p>`;
+    <p class="hint">Draw on any screen, or straight across from one to the next. Right-click undoes the last stroke. Turning the pen off clears the screen. The dock stays on top so you can always switch it off.</p>`;
 }
 
 export type PanelId = "mic" | "speaker" | "bluetooth" | "media" | "camera" | "clipboard" | "files" | "settings" | "notice";
@@ -264,7 +264,7 @@ function settingsPanel(d: PanelData): string {
     toolbar: () => toolbarTab(d.toolbar),
     shortcuts: () => shortcutsList(d.shortcuts, d.recording),
     mouse: () => mouseSection(d.mouse, d.mice),
-    trackpad: () => trackpadTab(d.trackpad, d.padZone, d.pads),
+    trackpad: () => trackpadTab(d.trackpad, d.padZone, d.pads, d.padRecording, !!d.perms?.some((p) => p.id === "accessibility" && p.status === "denied")),
     draw: () => penTab(d.pen, d.drawing),
     permissions: () => permissionsList(d.perms),
     about: () => aboutTab(d.sync, d.updateMsg),
@@ -274,7 +274,7 @@ function settingsPanel(d: PanelData): string {
     <div class="tab-body" role="tabpanel">${body[d.tab]()}</div>`;
 }
 
-export interface PanelData { audio: AudioState | null; sync: SyncSnapshot | null; edge: Edge; notice: string; camBig: boolean; filesTarget: string | null; transfers: Transfer[]; perms: Permission[] | null; prefs: Record<AudioKind, string>; shortcuts: Shortcuts; recording: ActionId | null; mouse: MouseSettings; mice: number | null; tab: SettingsTab; trackpad: PadSettings; padZone: PadZone; pads: number | null; pen: PenStyle; drawing: boolean; batteries: Battery[] | null; toolbar: ToolbarLayout; updateMsg: string }
+export interface PanelData { audio: AudioState | null; sync: SyncSnapshot | null; edge: Edge; notice: string; camBig: boolean; filesTarget: string | null; transfers: Transfer[]; perms: Permission[] | null; prefs: Record<AudioKind, string>; shortcuts: Shortcuts; recording: ActionId | null; mouse: MouseSettings; mice: number | null; tab: SettingsTab; trackpad: PadSettings; padZone: PadZone; padRecording: boolean; pads: number | null; pen: PenStyle; drawing: boolean; batteries: Battery[] | null; toolbar: ToolbarLayout; updateMsg: string }
 
 export function panelHtml(id: PanelId, d: PanelData): string {
   switch (id) {

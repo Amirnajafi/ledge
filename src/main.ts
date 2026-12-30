@@ -6,7 +6,7 @@ import { api, errorText, type AudioKind, type AudioState, type Battery, type Edg
 import { startCamera, stopCamera } from "./camera";
 import { icons } from "./icons";
 import { batteryLevel, camSizeButton, panelHtml, PEN_COLORS, SETTINGS_TABS, transferMeta, type PanelId, type SettingsTab } from "./panels";
-import { padForRust, parsePad, setZone, type PadSettings, type PadZone } from "./trackpad-ui";
+import { holdBit, padForRust, parsePad, setZone, type PadSettings, type PadZone } from "./trackpad-ui";
 import { parseToolbar, type ToolbarLayout, type ToolId } from "./toolbar";
 import { ACTIONS, accelerator, applyShortcuts, pauseShortcuts, type ActionId, type Shortcuts } from "./shortcuts";
 
@@ -67,6 +67,7 @@ const state = {
   tab: (SETTINGS_TABS.some(([id]) => id === load("settingsTab", "")) ? load("settingsTab", "") : "general") as SettingsTab,
   trackpad: parsePad(load("trackpad", "{}")),
   padZone: "right" as PadZone,
+  padRecording: false, // Settings → Trackpad → Hold key
   pads: null as number | null,
   pen: parsePen(load("pen", "")),
   drawing: false,
@@ -235,6 +236,7 @@ function refreshPanelIf(...ids: PanelId[]): void {
 
 function openPanel(id: PanelId | null): void {
   state.panel = state.panel === id ? null : id;
+  state.padRecording = false;
   if (state.panel === "settings") {
     void run(refreshPerms);
     void run(async () => {
@@ -325,6 +327,27 @@ async function setTrackpad(next: PadSettings): Promise<void> {
   save("trackpad", JSON.stringify(next));
   state.pads = await api.trackpadConfigure(padForRust(next));
   refreshPanelIf("settings");
+}
+
+let heldKeys = 0; // every modifier pressed since recording began
+
+function recordHold(on: boolean): void {
+  state.padRecording = on;
+  heldKeys = 0;
+  if (on) void getCurrentWindow().setFocus(); // keystrokes only reach Ledge while its window is key
+  refreshPanelIf("settings");
+}
+
+function onHoldKey(e: KeyboardEvent): void {
+  e.preventDefault();
+  if (e.type === "keydown" && e.key === "Escape") return recordHold(false);
+  const clear = e.type === "keydown" && (e.key === "Backspace" || e.key === "Delete");
+  if (e.type === "keydown") heldKeys |= holdBit(e.key);
+  // the combination is complete when the first key comes back up
+  if (!clear && !(e.type === "keyup" && heldKeys && holdBit(e.key))) return;
+  const hold = clear ? 0 : heldKeys;
+  recordHold(false);
+  void run(() => setTrackpad({ ...state.trackpad, hold }));
 }
 
 // ---------- shortcuts ----------
@@ -488,9 +511,11 @@ function setEdge(edge: Edge, along = 0.5): void {
 // ---------- events ----------
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 document.addEventListener("keydown", (e) => {
+  if (state.padRecording) return onHoldKey(e);
   if (state.recording) return onRecordKey(e);
   if (e.key === "Tab") document.body.classList.add("kbd");
 });
+document.addEventListener("keyup", (e) => state.padRecording && onHoldKey(e));
 // mouse clicks shouldn't leave focus rings; keyboard focus still shows them
 document.addEventListener("mousedown", (e) => (e.target as HTMLElement).closest("button") && e.preventDefault());
 handle.addEventListener("click", (e) => {
@@ -612,16 +637,18 @@ panel.addEventListener("change", (e) => {
 });
 
 panel.addEventListener("click", (e) => {
-  const t = (e.target as HTMLElement).closest<HTMLElement>("[data-pen-color],[data-pen-hl],[data-toolbar],[data-tab],[data-zone],[data-pad-value],[data-mouse],[data-shortcut],[data-star],[data-device],[data-action],[data-edge],[data-media],[data-peer],[data-reveal],[data-perm]");
+  const t = (e.target as HTMLElement).closest<HTMLElement>("[data-pen-color],[data-pen-hl],[data-toolbar],[data-tab],[data-zone],[data-pad-hold],[data-pad-value],[data-mouse],[data-shortcut],[data-star],[data-device],[data-action],[data-edge],[data-media],[data-peer],[data-reveal],[data-perm]");
   if (!t) return;
   const kind: AudioKind = state.panel === "mic" ? "input" : "output";
   const { device, action, edge, media, peer, reveal, perm, star, shortcut, mouse, tab, zone, padValue, penColor, toolbar } = t.dataset;
   if (toolbar) toggleTool(toolbar as ToolId);
   else if (penColor) void run(() => setPen({ ...state.pen, color: penColor }));
+  else if (t.hasAttribute("data-pad-hold")) recordHold(!state.padRecording);
   else if (t.hasAttribute("data-pen-hl")) void run(() => setPen({ ...state.pen, highlighter: !state.pen.highlighter }));
   else if (action === "pen") void run(() => setDrawing(!state.drawing));
   else if (tab) {
     state.tab = tab as SettingsTab;
+    state.padRecording = false;
     state.recording = null; // leaving Shortcuts mid-recording cancels it
     save("settingsTab", tab);
     void registerShortcuts();

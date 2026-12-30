@@ -1,17 +1,28 @@
-// The drawing overlay, one window per monitor: strokes live until the pen is switched off (the window closes).
-// Right-click undoes the last stroke on that monitor.
+// The drawing overlay, one window per monitor: strokes live until the pen is switched off (the windows close).
+// Every window keeps every stroke, in desktop coordinates, and paints the part that falls on its own
+// screen, so one stroke can run across all of them. Right-click undoes the last stroke, on any screen.
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 
 export interface DrawStyle { color: string; width: number; highlighter: boolean }
-interface Stroke { style: DrawStyle; points: [number, number][] }
+type Point = [number, number];
+interface Stroke { id: string; style: DrawStyle; points: Point[] }
+/** What the window under the pen tells the others. A stroke's first message carries its style. */
+type Ink = { from: string } & ({ type: "points"; id: string; style: DrawStyle; points: Point[] } | { type: "undo"; id: string });
 
+// set by draw.rs: desktop = origin + page × unit
+const origin = (window as unknown as { __ledgeOrigin?: { x: number; y: number; unit: number } }).__ledgeOrigin ?? { x: 0, y: 0, unit: 1 };
+const toDesktop = (e: MouseEvent): Point => [origin.x + e.clientX * origin.unit, origin.y + e.clientY * origin.unit];
+const toPage = ([x, y]: Point): Point => [(x - origin.x) / origin.unit, (y - origin.y) / origin.unit];
+
+const me = crypto.randomUUID();
 const logLine = (msg: string) => void invoke("log_line", { msg: `draw: ${msg}` }).catch(() => {});
 const canvas = document.querySelector<HTMLCanvasElement>("#ink")!;
 const ctx = canvas.getContext("2d")!;
 const strokes: Stroke[] = [];
 let style: DrawStyle = { color: "#ff3b30", width: 4, highlighter: false };
-let live: Stroke | null = null;
+let live: Stroke | null = null; // the stroke being drawn from this window
+let count = 0;
 
 function resize(): void {
   const dpr = window.devicePixelRatio || 1;
@@ -22,7 +33,7 @@ function resize(): void {
 }
 
 function paint(s: Stroke): void {
-  const pts = s.points;
+  const pts = s.points.map(toPage);
   if (!pts.length) return;
   ctx.save();
   ctx.lineCap = "round";
@@ -56,32 +67,69 @@ function paint(s: Stroke): void {
 function redraw(): void {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   strokes.forEach(paint);
-  if (live) paint(live);
 }
+
+// Points go to the other windows once per frame, not once per event.
+let unsent: Point[] = [];
+let flushQueued = false;
+function send(ink: Ink): void {
+  void emit("draw-ink", ink).catch((e) => logLine(`send ${e}`));
+}
+function flush(): void {
+  flushQueued = false;
+  if (!live || !unsent.length) return;
+  send({ from: me, type: "points", id: live.id, style: live.style, points: unsent });
+  unsent = [];
+}
+function extend(points: Point[]): void {
+  live!.points.push(...points);
+  unsent.push(...points);
+  redraw();
+  if (flushQueued) return;
+  flushQueued = true;
+  requestAnimationFrame(flush);
+}
+
+function undo(id: string): void {
+  const i = strokes.findIndex((s) => s.id === id);
+  if (i >= 0) strokes.splice(i, 1);
+  redraw();
+}
+
+void listen<Ink>("draw-ink", ({ payload: ink }) => {
+  if (ink.from === me) return;
+  if (ink.type === "undo") return undo(ink.id);
+  const known = strokes.find((s) => s.id === ink.id);
+  if (known) known.points.push(...ink.points);
+  else strokes.push({ id: ink.id, style: ink.style, points: ink.points });
+  redraw();
+});
 
 canvas.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
-  canvas.setPointerCapture(e.pointerId);
-  live = { style: { ...style }, points: [[e.clientX, e.clientY]] };
-  redraw();
+  canvas.setPointerCapture(e.pointerId); // moves keep coming here after the pointer leaves this screen
+  live = { id: `${me}:${count++}`, style: { ...style }, points: [] };
+  strokes.push(live);
+  extend([toDesktop(e)]);
 });
 canvas.addEventListener("pointermove", (e) => {
   if (!live) return;
   // coalesced events keep fast strokes from turning into polygons
-  const events = e.getCoalescedEvents?.() ?? [e];
-  events.forEach((c) => live!.points.push([c.clientX, c.clientY]));
-  redraw();
+  const events = e.getCoalescedEvents?.() ?? [];
+  extend((events.length ? events : [e]).map(toDesktop));
 });
 const end = () => {
-  if (live) strokes.push(live);
+  flush();
   live = null;
 };
 canvas.addEventListener("pointerup", end);
 canvas.addEventListener("pointercancel", end);
 document.addEventListener("contextmenu", (e) => {
   e.preventDefault();
-  strokes.pop();
-  redraw();
+  const last = strokes[strokes.length - 1];
+  if (!last || live) return;
+  undo(last.id);
+  send({ from: me, type: "undo", id: last.id });
 });
 
 addEventListener("resize", resize);

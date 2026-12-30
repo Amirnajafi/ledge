@@ -1,5 +1,7 @@
 //! Trackpad edges and corners. Slide along an edge to drive volume, brightness, warmth or track skips;
 //! double-tap a corner to fire an action (the dock maps corners to its shortcut actions).
+//! With a hold key set, gestures only run while it is held, and then a swipe anywhere on that half of
+//! the pad works: no edge to hit, and nothing to confuse with ordinary pointer moves.
 //! Gesture model adapted from SlideSense (MIT, github.com/shashvat1965/slidesense), extended to
 //! four configurable edges + four corners, and only claiming a slide that runs *along* its edge.
 
@@ -25,6 +27,9 @@ pub struct TrackpadSettings {
     pub bottom: Slide,
     /// Corners with a double-tap action: top-left, top-right, bottom-left, bottom-right.
     pub corners: [bool; 4],
+    /// Modifier keys that must be held (bits: 1 control, 2 option, 4 shift, 8 command). 0 = none.
+    #[serde(default)]
+    pub hold: u8,
 }
 
 impl TrackpadSettings {
@@ -82,6 +87,10 @@ const DOUBLE_TAP_SECS: f64 = 0.45;
 enum Kind {
     Slide { side: Side, action: Slide, start: f64 },
     Corner(usize),
+    /// Hold key down, direction not known yet.
+    Free,
+    /// Finger down, hold key up.
+    Waiting,
     Ignored,
 }
 
@@ -123,12 +132,26 @@ fn side_at(x: f64, y: f64, s: &TrackpadSettings) -> Option<Side> {
 }
 
 impl Engine {
-    /// Feed one frame of touching fingers (normalized x, y). `level` reads the current volume/brightness/warmth.
-    pub fn frame(&mut self, touches: &[(f64, f64)], now: f64, s: &TrackpadSettings, level: impl Fn(Slide) -> f64) -> Vec<Effect> {
+    /// Feed one frame of touching fingers (normalized x, y). `level` reads the current volume/brightness/warmth;
+    /// `held` = the hold key is down (ignored when none is set).
+    pub fn frame(&mut self, touches: &[(f64, f64)], now: f64, s: &TrackpadSettings, held: bool, level: impl Fn(Slide) -> f64) -> Vec<Effect> {
         let mut out = Vec::new();
+        let armed = s.hold == 0 || held;
+        if let Some(g) = &mut self.gesture {
+            match (armed, matches!(g.kind, Kind::Waiting)) {
+                (true, true) => self.gesture = None, // key pressed with the finger already down: start here
+                (false, false) => {
+                    if g.moved && matches!(g.kind, Kind::Slide { .. }) {
+                        out.push(Effect::End);
+                    }
+                    g.kind = Kind::Waiting;
+                }
+                _ => {}
+            }
+        }
         let Some(mut g) = self.gesture.take() else {
             if let [(x, y)] = touches {
-                self.gesture = Some(self.begin(*x, *y, now, s, &level));
+                self.gesture = Some(self.begin(*x, *y, now, s, armed, &level));
             }
             return out;
         };
@@ -157,9 +180,11 @@ impl Engine {
         out
     }
 
-    fn begin(&self, x: f64, y: f64, now: f64, s: &TrackpadSettings, level: &impl Fn(Slide) -> f64) -> Gesture {
+    fn begin(&self, x: f64, y: f64, now: f64, s: &TrackpadSettings, armed: bool, level: &impl Fn(Slide) -> f64) -> Gesture {
         let kind = match (corner_at(x, y).filter(|c| s.corners[*c]), side_at(x, y, s)) {
+            _ if !armed => Kind::Waiting,
             (Some(c), _) => Kind::Corner(c),
+            _ if s.hold != 0 => Kind::Free,
             (None, Some(side)) => slide_kind(side, s, level),
             (None, None) => Kind::Ignored,
         };
@@ -182,16 +207,17 @@ impl Engine {
 
     fn update(&self, g: &mut Gesture, s: &TrackpadSettings, level: &impl Fn(Slide) -> f64, out: &mut Vec<Effect>) {
         let (dx, dy) = (g.x - g.x0, g.y - g.y0);
-        if let Kind::Corner(c) = g.kind {
+        if let Kind::Corner(_) | Kind::Free = g.kind {
             if dx.abs().max(dy.abs()) <= CLAIM {
                 return;
             }
-            // Sliding out of a corner drives the edge it slides along (if that edge has an action).
-            let side = match (dy.abs() > dx.abs(), c) {
-                (true, 0 | 2) => Side::Left,
-                (true, _) => Side::Right,
-                (false, 0 | 1) => Side::Top,
-                (false, _) => Side::Bottom,
+            // The direction picks the edge: up/down is the left or right one, sideways the top or bottom
+            // one, whichever half the finger started in (if that edge has an action).
+            let side = match (dy.abs() > dx.abs(), g.x0 < 0.5, g.y0 >= 0.5) {
+                (true, true, _) => Side::Left,
+                (true, false, _) => Side::Right,
+                (false, _, true) => Side::Top,
+                (false, _, false) => Side::Bottom,
             };
             g.kind = if s.slide(side) == Slide::Off { Kind::Ignored } else { slide_kind(side, s, level) };
             if let Kind::Slide { start, .. } = g.kind {
@@ -293,6 +319,7 @@ mod imp {
         fn CGEventCreate(source: *const c_void) -> *mut c_void;
         fn CGEventGetLocation(e: *mut c_void) -> Point;
         fn CGWarpMouseCursorPosition(p: Point) -> i32;
+        fn CGEventSourceFlagsState(state: i32) -> u64;
         fn CFRelease(p: *const c_void);
     }
 
@@ -302,6 +329,7 @@ mod imp {
         top: Slide::Off,
         bottom: Slide::Off,
         corners: [false; 4],
+        hold: 0,
     });
     static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
     static ANCHOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
@@ -328,6 +356,14 @@ mod imp {
             Slide::Warmth => crate::display::warmth(crate::display::active()),
             _ => 0.0,
         }
+    }
+
+    /// The modifier keys down right now, as `TrackpadSettings::hold` bits.
+    fn modifiers() -> u8 {
+        const HID_STATE: i32 = 1;
+        let flags = unsafe { CGEventSourceFlagsState(HID_STATE) };
+        // CGEventFlags: control, alternate, shift, command
+        [0x4_0000u64, 0x8_0000, 0x2_0000, 0x10_0000].iter().enumerate().map(|(i, f)| u8::from(flags & f != 0) << i).sum()
     }
 
     fn cursor() -> Option<(f64, f64)> {
@@ -384,6 +420,8 @@ mod imp {
 
     extern "C" fn on_frame(_dev: Dev, fingers: *const Finger, n: i32, now: f64, _frame: i32) -> i32 {
         let settings = *SETTINGS.lock().unwrap();
+        static HEARD: std::sync::Once = std::sync::Once::new();
+        HEARD.call_once(|| crate::diag::log("trackpad: first touch received"));
         if !settings.any() {
             return 0;
         }
@@ -392,7 +430,7 @@ mod imp {
             .filter(|f| matches!(f.state, 3 | 4)) // on the glass
             .map(|f| (f.pos.x as f64, f.pos.y as f64))
             .collect();
-        let effects = ENGINE.get_or_init(Default::default).lock().unwrap().frame(&touches, now, &settings, level);
+        let effects = ENGINE.get_or_init(Default::default).lock().unwrap().frame(&touches, now, &settings, settings.hold == modifiers(), level);
         effects.into_iter().for_each(apply);
         // the system still moves the pointer with the finger; pin it while a slide owns the finger
         if let Some((x, y)) = *ANCHOR.lock().unwrap() {
@@ -418,16 +456,16 @@ mod tests {
     use super::*;
 
     const S: TrackpadSettings =
-        TrackpadSettings { left: Slide::Brightness, right: Slide::Volume, top: Slide::Off, bottom: Slide::Tracks, corners: [false, true, false, false] };
+        TrackpadSettings { left: Slide::Brightness, right: Slide::Volume, top: Slide::Off, bottom: Slide::Tracks, corners: [false, true, false, false], hold: 0 };
 
     /// Drags one finger along `path`, one frame per point, then lifts it.
     fn drag(e: &mut Engine, path: &[(f64, f64)], t0: f64) -> Vec<Effect> {
         let mut out = Vec::new();
         for (i, p) in path.iter().enumerate() {
-            out.extend(e.frame(&[*p], t0 + i as f64 * 0.01, &S, |_| 0.5));
+            out.extend(e.frame(&[*p], t0 + i as f64 * 0.01, &S, false, |_| 0.5));
         }
-        out.extend(e.frame(&[], t0 + path.len() as f64 * 0.01, &S, |_| 0.5));
-        out.extend(e.frame(&[], t0 + 1.0, &S, |_| 0.5)); // past the dropped-frame grace
+        out.extend(e.frame(&[], t0 + path.len() as f64 * 0.01, &S, false, |_| 0.5));
+        out.extend(e.frame(&[], t0 + 1.0, &S, false, |_| 0.5)); // past the dropped-frame grace
         out
     }
 
@@ -462,28 +500,56 @@ mod tests {
         assert!(drag(&mut e, &tap, 0.0).is_empty());
         // second tap well inside the double-tap window (drag's lift frames end at t0 + 1.0, so start right after)
         let mut e = Engine::default();
-        let mut fx = e.frame(&tap, 0.0, &S, |_| 0.5);
-        fx.extend(e.frame(&[], 0.05, &S, |_| 0.5));
-        fx.extend(e.frame(&tap, 0.2, &S, |_| 0.5));
-        fx.extend(e.frame(&[], 0.25, &S, |_| 0.5));
+        let mut fx = e.frame(&tap, 0.0, &S, false, |_| 0.5);
+        fx.extend(e.frame(&[], 0.05, &S, false, |_| 0.5));
+        fx.extend(e.frame(&tap, 0.2, &S, false, |_| 0.5));
+        fx.extend(e.frame(&[], 0.25, &S, false, |_| 0.5));
         assert_eq!(fx, vec![Effect::Corner(1)]);
         // a disabled corner (top-left) does nothing
         let mut e = Engine::default();
         let left = [(0.05, 0.95)];
-        let mut fx = e.frame(&left, 0.0, &S, |_| 0.5);
-        fx.extend(e.frame(&[], 0.05, &S, |_| 0.5));
-        fx.extend(e.frame(&left, 0.2, &S, |_| 0.5));
-        fx.extend(e.frame(&[], 0.25, &S, |_| 0.5));
+        let mut fx = e.frame(&left, 0.0, &S, false, |_| 0.5);
+        fx.extend(e.frame(&[], 0.05, &S, false, |_| 0.5));
+        fx.extend(e.frame(&left, 0.2, &S, false, |_| 0.5));
+        fx.extend(e.frame(&[], 0.25, &S, false, |_| 0.5));
         assert!(!fx.iter().any(|f| matches!(f, Effect::Corner(_))));
     }
 
     #[test]
     fn two_fingers_hand_the_gesture_back_to_macos() {
         let mut e = Engine::default();
-        let mut fx = e.frame(&[(0.95, 0.4)], 0.0, &S, |_| 0.5);
-        fx.extend(e.frame(&[(0.95, 0.5)], 0.01, &S, |_| 0.5));
-        fx.extend(e.frame(&[(0.95, 0.55), (0.5, 0.5)], 0.02, &S, |_| 0.5));
+        let mut fx = e.frame(&[(0.95, 0.4)], 0.0, &S, false, |_| 0.5);
+        fx.extend(e.frame(&[(0.95, 0.5)], 0.01, &S, false, |_| 0.5));
+        fx.extend(e.frame(&[(0.95, 0.55), (0.5, 0.5)], 0.02, &S, false, |_| 0.5));
         assert_eq!(fx.last(), Some(&Effect::End));
-        assert!(e.frame(&[(0.95, 0.7), (0.5, 0.6)], 0.03, &S, |_| 0.5).is_empty());
+        assert!(e.frame(&[(0.95, 0.7), (0.5, 0.6)], 0.03, &S, false, |_| 0.5).is_empty());
+    }
+
+    const HOLD: TrackpadSettings = TrackpadSettings { hold: 1, ..S };
+
+    fn hold_drag(e: &mut Engine, path: &[(f64, f64, bool)]) -> Vec<Effect> {
+        path.iter().enumerate().flat_map(|(i, (x, y, held))| e.frame(&[(*x, *y)], i as f64 * 0.01, &HOLD, *held, |_| 0.5)).collect()
+    }
+
+    #[test]
+    fn with_a_hold_key_nothing_happens_until_it_is_down() {
+        let up = [0.4, 0.5, 0.6, 0.7];
+        assert!(hold_drag(&mut Engine::default(), &up.map(|y| (0.95, y, false))).is_empty());
+        // held: a swipe in the middle of the right half counts, no edge needed
+        let fx = hold_drag(&mut Engine::default(), &up.map(|y| (0.6, y, true)));
+        assert!(fx.iter().any(|f| matches!(f, Effect::Level(Slide::Volume, v) if *v > 0.8)), "{fx:?}");
+        let fx = hold_drag(&mut Engine::default(), &up.map(|y| (0.4, 1.0 - y, true)));
+        assert!(fx.iter().any(|f| matches!(f, Effect::Level(Slide::Brightness, v) if *v < 0.2)), "{fx:?}");
+    }
+
+    #[test]
+    fn the_hold_key_can_go_down_or_up_mid_touch() {
+        let mut e = Engine::default();
+        let fx = hold_drag(&mut e, &[(0.6, 0.1, false), (0.6, 0.4, false), (0.6, 0.4, true), (0.6, 0.45, true)]);
+        assert_eq!(fx.first(), Some(&Effect::Begin));
+        // measured from where the key went down, not from where the finger landed
+        assert!(fx.iter().all(|f| !matches!(f, Effect::Level(_, v) if *v > 0.6)), "{fx:?}");
+        assert_eq!(e.frame(&[(0.6, 0.5)], 0.1, &HOLD, false, |_| 0.5), vec![Effect::End]);
+        assert!(e.frame(&[(0.6, 0.8)], 0.11, &HOLD, false, |_| 0.5).is_empty());
     }
 }

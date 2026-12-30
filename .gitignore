@@ -30,3 +30,7 @@ src-tauri/gen/
 .token-optimizer/
 # test harness for one specific PC (its address and account live here)
 scripts/windows/
+# local agent instructions, project memory and task worktrees
+/CLAUDE.md
+/vault/
+/.worktrees/

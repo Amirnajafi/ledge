@@ -1,4 +1,4 @@
-//! Trackpad edges and corners. Slide along an edge to drive volume, brightness or track skips;
+//! Trackpad edges and corners. Slide along an edge to drive volume, brightness, warmth or track skips;
 //! double-tap a corner to fire an action (the dock maps corners to its shortcut actions).
 //! Gesture model adapted from SlideSense (MIT, github.com/shashvat1965/slidesense), extended to
 //! four configurable edges + four corners, and only claiming a slide that runs *along* its edge.
@@ -12,6 +12,8 @@ pub enum Slide {
     Off,
     Volume,
     Brightness,
+    /// Blue light: up = warmer.
+    Warmth,
     Tracks,
 }
 
@@ -121,7 +123,7 @@ fn side_at(x: f64, y: f64, s: &TrackpadSettings) -> Option<Side> {
 }
 
 impl Engine {
-    /// Feed one frame of touching fingers (normalized x, y). `level` reads the current volume/brightness.
+    /// Feed one frame of touching fingers (normalized x, y). `level` reads the current volume/brightness/warmth.
     pub fn frame(&mut self, touches: &[(f64, f64)], now: f64, s: &TrackpadSettings, level: impl Fn(Slide) -> f64) -> Vec<Effect> {
         let mut out = Vec::new();
         let Some(mut g) = self.gesture.take() else {
@@ -210,7 +212,7 @@ impl Engine {
             out.push(Effect::Begin);
         }
         match action {
-            Slide::Volume | Slide::Brightness => {
+            Slide::Volume | Slide::Brightness | Slide::Warmth => {
                 let lvl = ((start + along / SPAN).clamp(0.0, 1.0) * FINE_STEPS).round() / FINE_STEPS;
                 if lvl != g.level {
                     g.level = lvl;
@@ -254,7 +256,7 @@ impl Engine {
 
 fn slide_kind(side: Side, s: &TrackpadSettings, level: &impl Fn(Slide) -> f64) -> Kind {
     let action = s.slide(side);
-    let start = if matches!(action, Slide::Volume | Slide::Brightness) { level(action) } else { 0.0 };
+    let start = if matches!(action, Slide::Volume | Slide::Brightness | Slide::Warmth) { level(action) } else { 0.0 };
     Kind::Slide { side, action, start }
 }
 
@@ -323,6 +325,7 @@ mod imp {
         match s {
             Slide::Volume => crate::audio::output_level().unwrap_or(0.5) as f64,
             Slide::Brightness => crate::display::brightness(crate::display::active()),
+            Slide::Warmth => crate::display::warmth(crate::display::active()),
             _ => 0.0,
         }
     }
@@ -365,6 +368,7 @@ mod imp {
             Effect::Level(Slide::Volume, v) => crate::audio::set_output_level(v as f32),
             // the pointer is pinned during a slide, so "active" stays the screen the slide began on
             Effect::Level(Slide::Brightness, v) => crate::display::set_brightness(crate::display::active(), v),
+            Effect::Level(Slide::Warmth, v) => crate::display::set_warmth(crate::display::active(), v),
             Effect::Level(..) => {}
             Effect::Tick => haptic(),
             Effect::Track { next } => {

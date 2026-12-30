@@ -34,7 +34,7 @@ function penTab(p: PenStyle, drawing: boolean): string {
     <div class="list"><button class="row toggle" role="switch" aria-checked="${p.highlighter}" data-pen-hl>
       <span class="name">Highlighter<small>Wide, see-through strokes for marking text</small></span><span class="knob"></span></button></div>
     <button class="switch" role="switch" aria-checked="${drawing}" data-action="pen"><span>${drawing ? "Drawing on screen" : "Start drawing"}</span><span class="knob"></span></button>
-    <p class="hint">Right-click undoes the last stroke. Turning the pen off clears the screen. The dock stays on top so you can always switch it off.</p>`;
+    <p class="hint">Draws on every screen. Right-click undoes the last stroke on that screen. Turning the pen off clears the screen. The dock stays on top so you can always switch it off.</p>`;
 }
 
 export type PanelId = "mic" | "speaker" | "bluetooth" | "media" | "camera" | "clipboard" | "files" | "settings" | "notice";

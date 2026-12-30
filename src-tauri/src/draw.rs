@@ -1,11 +1,13 @@
-//! Pen: a transparent full-screen window to draw on, under the dock and over everything else.
-//! Switching it off closes the window, which wipes the drawing.
+//! Pen: a transparent full-screen window on every monitor to draw on, under the dock and over everything else.
+//! One window each, because macOS doesn't let a window span displays that have separate Spaces.
+//! Switching it off closes the windows, which wipes the drawing.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-const LABEL: &str = "draw";
+/// Window labels are `draw-0`, `draw-1`, … (capabilities/default.json allows `draw-*`).
+const LABEL: &str = "draw-";
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct DrawStyle {
@@ -35,30 +37,49 @@ pub async fn draw_set(app: AppHandle, on: bool, style: DrawStyle) -> Result<bool
         return Err("bad pen style".into());
     }
     *STYLE.lock().unwrap() = Some(style.clone());
-    let existing = app.get_webview_window(LABEL);
-    crate::diag::log(&format!("pen on={on} open={}", existing.is_some()));
-    match (on, existing) {
-        (false, Some(w)) => {
-            if let Some(main) = app.get_webview_window("main") {
-                imp::release_dock(&main); // the dock must not go down with the ink window it is tied to
-            }
-            w.close().map_err(|e| e.to_string())?
+    let open = overlays(&app);
+    crate::diag::log(&format!("pen on={on} open={}", open.len()));
+    if !on {
+        close(&app, &open)?;
+    } else if open.is_empty() {
+        if let Err(e) = open_all(&app) {
+            let _ = close(&app, &overlays(&app)); // all screens or none: a half-open pen has no off switch
+            return Err(e);
         }
-        (false, None) => {}
-        (true, Some(_)) => app.emit_to(LABEL, "draw-style", style).map_err(|e| e.to_string())?,
-        (true, None) => open(&app)?,
+    } else {
+        app.emit("draw-style", style).map_err(|e| e.to_string())?;
     }
     Ok(on)
 }
 
-/// Covers the screen the dock is on.
-fn open(app: &AppHandle) -> Result<(), String> {
+fn overlays(app: &AppHandle) -> Vec<WebviewWindow> {
+    app.webview_windows().into_iter().filter(|(label, _)| label.starts_with(LABEL)).map(|(_, w)| w).collect()
+}
+
+fn close(app: &AppHandle, inks: &[WebviewWindow]) -> Result<(), String> {
+    if let Some(main) = app.get_webview_window("main") {
+        imp::unstack(inks, &main); // the dock must not go down with the ink window it is tied to
+    }
+    inks.iter().try_for_each(|w| w.close()).map_err(|e| e.to_string())
+}
+
+/// Covers every screen, whichever one the dock is on.
+fn open_all(app: &AppHandle) -> Result<(), String> {
     let main = app.get_webview_window("main").ok_or("main window missing")?;
-    let monitor = main.current_monitor().map_err(|e| e.to_string())?.ok_or("no screen")?;
+    let monitors = main.available_monitors().map_err(|e| e.to_string())?;
+    if monitors.is_empty() {
+        return Err("no screen".into());
+    }
+    let inks = monitors.iter().enumerate().map(|(i, m)| build(app, i, m)).collect::<Result<Vec<_>, _>>()?;
+    imp::stack_below_dock(&inks, &main);
+    Ok(())
+}
+
+fn build(app: &AppHandle, index: usize, monitor: &Monitor) -> Result<WebviewWindow, String> {
     let scale = monitor.scale_factor();
     let pos = monitor.position().to_logical::<f64>(scale);
     let size = monitor.size().to_logical::<f64>(scale);
-    let w = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("draw.html".into()))
+    let w = WebviewWindowBuilder::new(app, format!("{LABEL}{index}"), WebviewUrl::App("draw.html".into()))
         .title("Ledge Draw")
         .transparent(true)
         .decorations(false)
@@ -68,13 +89,19 @@ fn open(app: &AppHandle) -> Result<(), String> {
         .visible_on_all_workspaces(true)
         .accept_first_mouse(true)
         .focused(false)
-        .visible(false) // shown by `below_dock` once its stacking is set, so it never lands above the dock
+        .visible(false) // shown by `stack_below_dock` once its stacking is set, so it never lands above the dock
         .position(pos.x, pos.y)
         .inner_size(size.width, size.height)
         .build()
         .map_err(|e| e.to_string())?;
-    imp::below_dock(&w, &main);
-    Ok(())
+    // Off macOS the builder converts with the main screen's scale, which misplaces the window on a
+    // monitor with another one. Move first: arriving on a monitor rescales the window.
+    #[cfg(not(target_os = "macos"))]
+    {
+        w.set_position(*monitor.position()).map_err(|e| e.to_string())?;
+        w.set_size(*monitor.size()).map_err(|e| e.to_string())?;
+    }
+    Ok(w)
 }
 
 #[cfg(target_os = "macos")]
@@ -88,7 +115,11 @@ mod imp {
     // canJoinAllSpaces | fullScreenAuxiliary: also over full-screen apps (slides, browsers)
     const ALL_SPACES: usize = (1 << 0) | (1 << 8);
 
-    pub fn below_dock(w: &tauri::WebviewWindow, _dock: &tauri::WebviewWindow) {
+    pub fn stack_below_dock(inks: &[tauri::WebviewWindow], _dock: &tauri::WebviewWindow) {
+        inks.iter().for_each(below_dock);
+    }
+
+    fn below_dock(w: &tauri::WebviewWindow) {
         let Ok(ns) = w.ns_window() else { return };
         let ns = ns as usize;
         let shown = w.clone();
@@ -103,7 +134,7 @@ mod imp {
         });
     }
 
-    pub fn release_dock(_dock: &tauri::WebviewWindow) {}
+    pub fn unstack(_inks: &[tauri::WebviewWindow], _dock: &tauri::WebviewWindow) {}
 }
 
 #[cfg(windows)]
@@ -121,34 +152,51 @@ mod imp {
     // Windows lifts a topmost window to the front whenever it is activated or WebView2 finishes with it,
     // so the ink layer kept burying the dock (and its off switch). An owned window always stays above
     // its owner, so while the pen is on the ink owns the dock; the ink also never takes activation.
-    pub fn below_dock(w: &tauri::WebviewWindow, dock: &tauri::WebviewWindow) {
-        let _ = w.set_always_on_top(true);
-        let (Some(ink), Some(dock)) = (hwnd(w), hwnd(dock)) else { return };
+    // A window has one owner, and the dock can be moved to any screen: each ink owns the next and the
+    // last one owns the dock, which keeps the dock above them all.
+    pub fn stack_below_dock(inks: &[tauri::WebviewWindow], dock: &tauri::WebviewWindow) {
+        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let mut owner: Option<HWND> = None;
+        for w in inks {
+            let _ = w.set_always_on_top(true);
+            let Some(ink) = hwnd(w) else { continue };
+            unsafe {
+                let ex = GetWindowLongPtrW(ink, GWL_EXSTYLE);
+                SetWindowLongPtrW(ink, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
+                if let Some(owner) = owner {
+                    SetWindowLongPtrW(ink, GWLP_HWNDPARENT, owner.0 as isize);
+                }
+                let _ = SetWindowPos(ink, Some(HWND_TOPMOST), 0, 0, 0, 0, keep | SWP_SHOWWINDOW);
+            }
+            owner = Some(ink);
+        }
+        let (Some(owner), Some(dock)) = (owner, hwnd(dock)) else { return };
         unsafe {
-            let ex = GetWindowLongPtrW(ink, GWL_EXSTYLE);
-            SetWindowLongPtrW(ink, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
-            let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            let _ = SetWindowPos(ink, Some(HWND_TOPMOST), 0, 0, 0, 0, keep | SWP_SHOWWINDOW);
-            SetWindowLongPtrW(dock, GWLP_HWNDPARENT, ink.0 as isize);
+            SetWindowLongPtrW(dock, GWLP_HWNDPARENT, owner.0 as isize);
             let _ = SetWindowPos(dock, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
         }
     }
 
-    pub fn release_dock(dock: &tauri::WebviewWindow) {
-        if let Some(dock) = hwnd(dock) {
-            unsafe { SetWindowLongPtrW(dock, GWLP_HWNDPARENT, 0) };
+    /// Windows destroys owned windows along with their owner, so untie everything before closing.
+    pub fn unstack(inks: &[tauri::WebviewWindow], dock: &tauri::WebviewWindow) {
+        for w in std::iter::once(dock).chain(inks) {
+            if let Some(h) = hwnd(w) {
+                unsafe { SetWindowLongPtrW(h, GWLP_HWNDPARENT, 0) };
+            }
         }
     }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod imp {
-    pub fn below_dock(w: &tauri::WebviewWindow, _dock: &tauri::WebviewWindow) {
-        let _ = w.set_always_on_top(true);
-        let _ = w.show();
+    pub fn stack_below_dock(inks: &[tauri::WebviewWindow], _dock: &tauri::WebviewWindow) {
+        for w in inks {
+            let _ = w.set_always_on_top(true);
+            let _ = w.show();
+        }
     }
 
-    pub fn release_dock(_dock: &tauri::WebviewWindow) {}
+    pub fn unstack(_inks: &[tauri::WebviewWindow], _dock: &tauri::WebviewWindow) {}
 }
 
 #[cfg(test)]

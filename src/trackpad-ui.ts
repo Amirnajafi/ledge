@@ -2,7 +2,7 @@
 import { icons } from "./icons";
 import { ACTIONS, type ActionId } from "./shortcuts";
 
-export type PadSlide = "off" | "volume" | "brightness" | "tracks";
+export type PadSlide = "off" | "volume" | "brightness" | "warmth" | "tracks";
 export type PadSide = "left" | "right" | "top" | "bottom";
 export type PadZone = PadSide | "c0" | "c1" | "c2" | "c3"; // corners: top-left, top-right, bottom-left, bottom-right
 export type PadCorner = ActionId | "";
@@ -18,6 +18,7 @@ const SLIDES: Record<PadSlide, { label: string; icon: string }> = {
   off: { label: "Off", icon: "" },
   volume: { label: "Volume", icon: icons.speaker },
   brightness: { label: "Brightness", icon: icons.sun },
+  warmth: { label: "Blue light", icon: icons.moon },
   tracks: { label: "Skip tracks", icon: icons.next },
 };
 
@@ -98,5 +99,5 @@ export function trackpadTab(p: PadSettings, zone: PadZone, pads: number | null):
   const status = pads === null ? "" : pads ? "" : `<p class="hint">No trackpad found.</p>`;
   return `<div class="pad"><div class="pad-surface">${zones}<span class="pad-mark">Pick an edge or a corner</span></div></div>
     ${editor(p, zone)}${status}
-    <p class="hint">Slides only start when you move along the edge, so moving the pointer still works.</p>`;
+    <p class="hint">Slides only start when you move along the edge, so moving the pointer still works. Brightness and blue light change the screen the pointer is on; slide up or right for brighter or warmer.</p>`;
 }

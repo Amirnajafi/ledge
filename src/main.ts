@@ -493,7 +493,11 @@ document.addEventListener("keydown", (e) => {
 });
 // mouse clicks shouldn't leave focus rings; keyboard focus still shows them
 document.addEventListener("mousedown", (e) => (e.target as HTMLElement).closest("button") && e.preventDefault());
-handle.addEventListener("click", () => setExpanded(true));
+handle.addEventListener("click", (e) => {
+  if (handleDragged && e.detail) return; // the end of a drag, not a click (detail 0 = keyboard)
+  setExpanded(true);
+});
+handle.addEventListener("pointerdown", pressHandle);
 tool("grip").addEventListener("mousedown", startDrag);
 
 // ---------- toolbar layout ----------
@@ -693,13 +697,38 @@ async function refreshBatteries(): Promise<void> {
 }
 
 // ---------- moving the dock ----------
-// The grip starts a native window drag; once moves settle, the dock snaps to the nearest edge of
+// The grip, or the collapsed tab, starts a native window drag; once moves settle, the dock snaps to the nearest edge of
 // whichever screen it was dropped on, keeping the spot along that edge.
 const DROP_SETTLE_MS = 250;
 const DRAG_GIVE_UP_MS = 4000; // a click without a drag must not leave us listening
 let dragging = false;
 let dropTimer = 0;
 let dragGiveUp = 0;
+
+const DRAG_SLOP = 4; // px the pointer may wander during a click on the collapsed tab
+let handleDragged = false;
+
+/** The collapsed tab is all there is to grab: a press that moves drags the dock, one that doesn't opens it. */
+function pressHandle(e: PointerEvent): void {
+  if (e.button !== 0) return;
+  handleDragged = false;
+  handle.setPointerCapture(e.pointerId); // the tab is thin: the pointer leaves it before the drag starts
+  const done = () => {
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", done);
+    handle.removeEventListener("pointercancel", done);
+  };
+  const move = (ev: PointerEvent) => {
+    if (!(ev.buttons & 1)) return done();
+    if (Math.hypot(ev.screenX - e.screenX, ev.screenY - e.screenY) < DRAG_SLOP) return;
+    done();
+    handleDragged = true;
+    startDrag(e);
+  };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", done);
+  handle.addEventListener("pointercancel", done);
+}
 
 function startDrag(e: MouseEvent): void {
   if (e.button !== 0) return;

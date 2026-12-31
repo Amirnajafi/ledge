@@ -26,8 +26,8 @@ When it's collapsed, drag the tab itself.
 
 | Tool | Click | Right-click |
 |---|---|---|
-| **Microphone** | Mute or unmute the default input | Pick the input device, star a favourite |
-| **Speaker** | Mute or unmute the default output | Pick the output device, star a favourite |
+| **Microphone** | Mute or unmute the default input | Pick the input device, star a favourite, see which apps are listening |
+| **Speaker** | Mute or unmute the default output | Pick the output device, star a favourite, see which apps are playing |
 | **Pen** | Draw on top of everything, on every monitor and across them (right-click undoes a stroke) | Colour, width, highlighter |
 | **Bluetooth** | Battery level of every connected accessory, lowest first | — |
 | **Media** | Play / pause | Previous / next |

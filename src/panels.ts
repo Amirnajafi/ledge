@@ -67,6 +67,14 @@ function ago(at: number): string {
   return `${Math.round(s / 3600)} h ago`;
 }
 
+/** The apps behind the bar's mic or speaker indicator; nothing when it's quiet. */
+function appsUsing(kind: "mic" | "speaker", apps: string[]): string {
+  if (!apps.length) return "";
+  const rows = apps.map((a) => `<div class="row"><span class="dot live"></span><span class="name" title="${esc(a)}">${esc(a)}</span></div>`).join("");
+  return `<h3>${kind === "mic" ? "Using the microphone" : "Playing sound"}</h3><div class="list apps-${kind}">${rows}</div>
+    `;
+}
+
 function audioPanel(kind: "mic" | "speaker", audio: AudioState | null, pref: string): string {
   const side = kind === "mic" ? audio?.input : audio?.output;
   const title = kind === "mic" ? "Microphone" : "Output";
@@ -84,7 +92,7 @@ function audioPanel(kind: "mic" | "speaker", audio: AudioState | null, pref: str
   return `<h2>${title}</h2>
     <button class="switch danger" role="switch" aria-checked="${side.muted}" data-action="mute">
       <span>${side.muted ? "Muted" : "Live"}</span><span class="knob"></span></button>
-    <div class="list">${rows || `<p class="hint row">No devices found</p>`}</div>`;
+    ${appsUsing(kind, side.apps)}    <div class="list">${rows || `<p class="hint row">No devices found</p>`}</div>`;
 }
 
 function mediaPanel(): string {

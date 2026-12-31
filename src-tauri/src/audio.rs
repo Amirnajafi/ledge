@@ -20,8 +20,10 @@ pub struct Side {
     pub devices: Vec<Device>,
     pub default: u32,
     pub muted: bool,
-    /// Some app is using the default device right now (mic capturing / audio playing).
+    /// Some app is recording / playing right now.
     pub in_use: bool,
+    /// Which ones, by name. Can be empty while in use: the system's own processes aren't listed.
+    pub apps: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -55,6 +57,26 @@ pub fn output_level() -> Option<f32> {
 /// Sets the default output's volume; raising it from muted unmutes first.
 pub fn set_output_level(v: f32) {
     imp::set_output_level(v)
+}
+
+/// The app a program belongs to: the outermost bundle in its path ("…/Chrome.app/…/Helper.app/…" → Chrome).
+/// None for the system's own background programs.
+#[cfg(any(target_os = "macos", test))]
+fn app_name(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if let Some(app) = parts.iter().find_map(|p| p.strip_suffix(".app")) {
+        return Some(app.to_string());
+    }
+    let system = ["/System/", "/usr/libexec/", "/usr/sbin/", "/Library/Apple/"].iter().any(|d| path.starts_with(d));
+    parts.last().filter(|_| !system).map(|p| p.to_string())
+}
+
+/// One entry per app, always in the same order.
+#[cfg(any(target_os = "macos", windows))]
+fn tidy(mut apps: Vec<String>) -> Vec<String> {
+    apps.sort_by_key(|a| a.to_lowercase());
+    apps.dedup();
+    apps
 }
 
 #[cfg(target_os = "macos")]
@@ -100,6 +122,11 @@ mod imp {
     const VOLUME: u32 = fcc(b"volm");
     const RUNNING_SOMEWHERE: u32 = fcc(b"gone");
     const UTF8: u32 = 0x0800_0100;
+    // one object per program that uses sound (macOS 14+; none are listed before that)
+    const PROCESSES: u32 = fcc(b"prs#");
+    const PROCESS_PID: u32 = fcc(b"ppid");
+    const PROCESS_RECORDS: u32 = fcc(b"piri");
+    const PROCESS_PLAYS: u32 = fcc(b"piro");
 
     /// Volume saved before a volume-0 "mute" on devices with no mute control.
     static SAVED_VOLUME: Mutex<Option<HashMap<u32, f32>>> = Mutex::new(None);
@@ -131,8 +158,47 @@ mod imp {
         unsafe { AudioObjectHasProperty(id, a) != 0 && AudioObjectIsPropertySettable(id, a, &mut s) == 0 && s != 0 }
     }
 
+    unsafe extern "C" {
+        fn proc_pidpath(pid: i32, buf: *mut c_void, size: u32) -> i32;
+        fn dlsym(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+    }
+
+    /// The app macOS holds answerable for a process: Safari for the WebKit process that plays its sound.
+    /// Not a public call, so without it the process stands for itself.
+    fn responsible(pid: i32) -> i32 {
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        let f = unsafe { dlsym(RTLD_DEFAULT, c"responsibility_get_pid_responsible_for_pid".as_ptr()) };
+        if f.is_null() {
+            return pid;
+        }
+        let f: unsafe extern "C" fn(i32) -> i32 = unsafe { std::mem::transmute(f) };
+        Some(unsafe { f(pid) }).filter(|p| *p > 0).unwrap_or(pid)
+    }
+
+    fn program(pid: i32) -> Option<String> {
+        let mut buf = [0u8; 4096];
+        let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+    }
+
+    fn apps(k: Kind) -> Vec<String> {
+        let active = if matches!(k, Kind::Input) { PROCESS_RECORDS } else { PROCESS_PLAYS };
+        let names = ids(PROCESSES)
+            .into_iter()
+            .filter(|p| get::<u32>(*p, &addr(active, GLOBAL, 0)).unwrap_or(0) != 0)
+            .filter_map(|p| get::<i32>(p, &addr(PROCESS_PID, GLOBAL, 0)))
+            .filter_map(|pid| app_name(&program(responsible(pid))?))
+            .collect();
+        tidy(names)
+    }
+
     fn device_ids() -> Vec<u32> {
-        let a = addr(DEVICES, GLOBAL, 0);
+        ids(DEVICES)
+    }
+
+    /// The system object's list of `selector` objects.
+    fn ids(selector: u32) -> Vec<u32> {
+        let a = addr(selector, GLOBAL, 0);
         let mut sz = 0u32;
         if unsafe { AudioObjectGetPropertyDataSize(SYSTEM, &a, 0, std::ptr::null(), &mut sz) } != 0 {
             return vec![];
@@ -209,7 +275,8 @@ mod imp {
             .collect();
         let default = default_device(k);
         let in_use = default != 0 && get::<u32>(default, &addr(RUNNING_SOMEWHERE, GLOBAL, 0)).unwrap_or(0) != 0;
-        Ok(Side { devices, default, muted: default != 0 && is_muted(default, k), in_use })
+        let apps = apps(k); // on any device: apps often record through a private one that wraps the default
+        Ok(Side { devices, default, muted: default != 0 && is_muted(default, k), in_use: in_use || !apps.is_empty(), apps })
     }
 
     pub fn set_default(k: Kind, id: u32) -> Result<(), String> {
@@ -283,9 +350,12 @@ mod imp {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
     use windows::Win32::Media::Audio::{
-        eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-        DEVICE_STATE_ACTIVE,
+        eCapture, eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive, EDataFlow, ERole, IAudioSessionControl2,
+        IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
+    use windows::Win32::Foundation::{CloseHandle, S_OK};
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
 
@@ -366,6 +436,71 @@ mod imp {
         unsafe { d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).map_err(err) }
     }
 
+    /// Apps with a running session on any device of this kind. A paused player keeps its session running,
+    /// so for output it also has to be heard.
+    fn apps(list: &[IMMDevice], k: Kind) -> Vec<String> {
+        let on = |d: &IMMDevice| -> windows::core::Result<Vec<u32>> {
+            let mut pids = vec![];
+            unsafe {
+                let sessions = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+                for i in 0..sessions.GetCount()? {
+                    let Ok(s) = sessions.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                    let heard = || s.cast::<IAudioMeterInformation>().and_then(|m| m.GetPeakValue()).is_ok_and(|p| p > PLAYING_PEAK);
+                    if s.GetState().is_ok_and(|st| st == AudioSessionStateActive)
+                        && s.IsSystemSoundsSession() != S_OK
+                        && (matches!(k, Kind::Input) || heard())
+                    {
+                        pids.extend(s.GetProcessId().ok().filter(|p| *p != 0));
+                    }
+                }
+            }
+            Ok(pids)
+        };
+        tidy(list.iter().flat_map(|d| on(d).unwrap_or_default()).filter_map(program_name).collect())
+    }
+
+    /// What the program calls itself ("Google Chrome"), or its file name.
+    fn program_name(pid: u32) -> Option<String> {
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+            let _ = CloseHandle(h);
+            ok.ok()?;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        let stem = std::path::Path::new(&path).file_stem()?.to_string_lossy().into_owned();
+        Some(description(&path).unwrap_or(stem))
+    }
+
+    /// The "File description" from a program's properties, in its first language.
+    fn description(path: &str) -> Option<String> {
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let file = wide(path);
+        unsafe {
+            let size = GetFileVersionInfoSizeW(PCWSTR(file.as_ptr()), None);
+            if size == 0 {
+                return None;
+            }
+            let mut info = vec![0u8; size as usize];
+            GetFileVersionInfoW(PCWSTR(file.as_ptr()), None, size, info.as_mut_ptr().cast()).ok()?;
+            let find = |key: &str| {
+                let (key, mut p, mut n) = (wide(key), std::ptr::null_mut(), 0u32);
+                let found = VerQueryValueW(info.as_ptr().cast(), PCWSTR(key.as_ptr()), &mut p, &mut n).as_bool();
+                (found && !p.is_null() && n > 0).then_some((p as *const u16, n as usize))
+            };
+            let (lang, bytes) = find(r"\VarFileInfo\Translation")?;
+            if bytes < 4 {
+                return None;
+            }
+            let (text, chars) = find(&format!(r"\StringFileInfo\{:04x}{:04x}\FileDescription", *lang, *lang.add(1)))?;
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, chars));
+            let s = s.trim_end_matches('\0').trim();
+            (!s.is_empty()).then(|| s.to_string())
+        }
+    }
+
     pub fn side(k: Kind) -> Result<Side, String> {
         let e = enumerator()?;
         let list = devices(&e, k)?;
@@ -381,13 +516,13 @@ mod imp {
             out.push(Device { id, name: name_of(d).unwrap_or_else(|_| format!("Device {id}")) });
         }
         let muted = volume(k).ok().and_then(|v| unsafe { v.GetMute() }.ok()).is_some_and(|b| b.as_bool());
-        // shortcut: "mic in use" needs IAudioSessionManager2 session states; only output playback is detected
+        let apps = apps(&list, k);
         let in_use = matches!(k, Kind::Output)
             && def
                 .and_then(|d| unsafe { d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) }.ok())
                 .and_then(|m| unsafe { m.GetPeakValue() }.ok())
                 .is_some_and(|p| p > PLAYING_PEAK);
-        Ok(Side { devices: out, default, muted, in_use })
+        Ok(Side { devices: out, default, muted, in_use: in_use || !apps.is_empty(), apps })
     }
 
     pub fn set_default(k: Kind, id: u32) -> Result<(), String> {
@@ -434,7 +569,7 @@ mod imp {
 mod imp {
     use super::*;
     pub fn side(_k: Kind) -> Result<Side, String> {
-        Ok(Side { devices: vec![], default: 0, muted: false, in_use: false })
+        Ok(Side { devices: vec![], default: 0, muted: false, in_use: false, apps: vec![] })
     }
     pub fn set_default(_k: Kind, _id: u32) -> Result<(), String> {
         Err("not implemented on this OS yet".into())
@@ -448,9 +583,31 @@ mod imp {
     pub fn set_output_level(_v: f32) {}
 }
 
+#[cfg(test)]
+mod tests {
+    use super::app_name;
+
+    #[test]
+    fn a_helper_is_named_after_its_app() {
+        let n = |p| app_name(p);
+        assert_eq!(n("/Applications/Google Chrome.app/Contents/Frameworks/X.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/h").unwrap(), "Google Chrome");
+        assert_eq!(n("/System/Applications/Music.app/Contents/MacOS/Music").unwrap(), "Music");
+        assert_eq!(n("/opt/homebrew/bin/ffplay").unwrap(), "ffplay");
+        assert_eq!(n("/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd"), None);
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod live_tests {
     use super::*;
+
+    /// Who is using sound right now: `cargo test live_apps -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_apps_using_sound() {
+        let s = audio_state().unwrap();
+        println!("recording: {:?} playing: {:?}", s.input.apps, s.output.apps);
+    }
 
     /// Touches real hardware: `cargo test live_ -- --ignored --nocapture`
     #[test]

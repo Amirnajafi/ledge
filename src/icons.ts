@@ -34,6 +34,7 @@ export const icons = {
   sun: svg(`<circle cx="12" cy="12" r="3.6" fill="currentColor" fill-opacity=".18"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/>`),
   moon: svg(`<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" fill="currentColor" fill-opacity=".18"/>`),
   keyboard: svg(`<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9"/>`),
+  monitorOff: svg(`<rect x="2.5" y="4" width="19" height="12.5" rx="2.5"/><path d="M12 16.5V20M8 20h8"/><path d="M15.6 11.6A3.9 3.9 0 1 1 10.7 6.7a3.2 3.2 0 0 0 4.9 4.9z" fill="currentColor" stroke="none"/>`),
   mouse: svg(`<rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 6.5v3"/>`),
   trackpad: svg(`<rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 15.5h19" stroke-opacity=".45"/>`),
   shield: svg(`<path d="M12 3l7.5 3v5.5c0 4.5-3.2 8.2-7.5 9.5-4.3-1.3-7.5-5-7.5-9.5V6z"/><path d="M9 12l2 2 4-4"/>`),

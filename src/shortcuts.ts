@@ -11,6 +11,7 @@ export const ACTIONS = [
   { id: "mirror", label: "Show / hide camera mirror" },
   { id: "mouse", label: "Magic Mouse taps on / off" },
   { id: "draw", label: "Pen: draw on screen" },
+  { id: "monitors", label: "Turn the monitors off" },
 ] as const;
 
 export type ActionId = (typeof ACTIONS)[number]["id"];

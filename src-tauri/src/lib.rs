@@ -11,6 +11,7 @@ mod files;
 mod hud;
 mod media;
 mod meet;
+mod monitors;
 mod mouse;
 #[cfg(target_os = "macos")]
 mod multitouch;
@@ -62,6 +63,7 @@ pub fn run() {
             meet::meet_camera,
             draw::draw_set,
             draw::draw_style,
+            monitors::monitors_off,
             mouse::mouse_configure,
             mouse::mouse_status,
             bluetooth::batteries,

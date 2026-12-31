@@ -35,6 +35,7 @@ When it's collapsed, drag the tab itself.
 | **Clipboard** | Copied text appears on your other computers | Sync on/off, devices |
 | **Files** | Send files to another of your computers' Downloads folder | — |
 | **Transcribe** | Live transcript of everything your computer plays plus your own voice, saved as Markdown | Speech models, language, folder |
+| **Monitors off** | Turn every monitor off while the computer keeps running; any key or mouse movement brings them back | The same on all your computers at once |
 
 Plus:
 
@@ -79,6 +80,7 @@ To start Ledge at login, put a shortcut to it in `shell:startup`.
 | Dock, drag to any edge/monitor, toolbar layout | ✓ | ✓ |
 | Mic / speaker mute and device picker | ✓ | ✓ |
 | Media keys, pen, Meet camera | ✓ | ✓ |
+| Monitors off | ✓ | ✓ |
 | Clipboard, files, settings sync over Tailscale | ✓ | ✓ |
 | Transcription | ✓ (computer audio needs macOS 14.2+) | ✓ |
 | Bluetooth batteries | ✓ | — |

@@ -230,15 +230,18 @@ function updateRow(sync: SyncSnapshot | null): string {
 }
 
 function shortcutsList(map: Shortcuts, recording: ActionId | null): string {
-  const rows = ACTIONS.map(({ id, label }) => {
+  const row = ({ id, label }: (typeof ACTIONS)[number]) => {
     const rec = recording === id;
     const accel = map[id];
     const keys = rec ? "Press keys…" : accel ? pretty(accel) : "Record";
     return `<button class="row shortcut${rec ? " recording" : ""}" data-shortcut="${id}" aria-pressed="${rec}">
       <span class="name">${label}</span><kbd class="${accel || rec ? "" : "empty"}">${esc(keys)}</kbd></button>`;
-  }).join("");
+  };
+  const groups = [...new Set(ACTIONS.map((a) => a.group))]
+    .map((g) => `<h3>${g}</h3><div class="list">${ACTIONS.filter((a) => a.group === g).map(row).join("")}</div>`)
+    .join("");
   const hint = recording ? "Esc cancels · Delete removes the shortcut" : "Works from any app. Click one to record.";
-  return `<div class="list">${rows}</div><p class="hint">${hint}</p>`;
+  return `<p class="hint">${hint}</p>${groups}`;
 }
 
 export const MOUSE_OPTIONS: [keyof MouseSettings, string, string][] = [

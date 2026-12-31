@@ -1,4 +1,4 @@
-// Which tools the bar shows and in what order (Settings → Toolbar). Collapse, settings and the grip stay fixed.
+// Which tools the bar shows and in what order (Settings → Toolbar). Collapse and settings stay fixed.
 import { icons } from "./icons";
 
 export type ToolId = "mic" | "speaker" | "pen" | "bluetooth" | "media" | "camera" | "clipboard" | "files" | "transcribe" | "monitors";

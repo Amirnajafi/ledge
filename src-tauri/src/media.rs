@@ -12,7 +12,12 @@ pub enum MediaKey {
 }
 
 #[tauri::command]
-pub fn media_key(key: MediaKey) -> Result<(), String> {
+pub fn media_key(app: tauri::AppHandle, key: MediaKey) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if !crate::permissions::ensure_accessibility(&app) {
+        return Err("Media keys need Accessibility: Settings → Privacy → Accessibility".into());
+    }
+    let _ = app;
     imp::press(key)
 }
 
@@ -38,8 +43,6 @@ pub mod imp {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGEventPost(tap: u32, event: CGEventRef);
-        fn CGPreflightPostEventAccess() -> bool;
-        fn CGRequestPostEventAccess() -> bool;
     }
 
     const NS_EVENT_TYPE_SYSTEM_DEFINED: usize = 14;
@@ -80,16 +83,7 @@ pub mod imp {
         }
     }
 
-    fn ensure_access() -> Result<(), String> {
-        if !unsafe { CGPreflightPostEventAccess() } {
-            unsafe { CGRequestPostEventAccess() };
-            return Err("Allow Ledge in System Settings → Privacy & Security → Accessibility, then try again".into());
-        }
-        Ok(())
-    }
-
     pub fn press(k: MediaKey) -> Result<(), String> {
-        ensure_access()?;
         post(code(k), KEY_DOWN);
         post(code(k), KEY_UP);
         Ok(())

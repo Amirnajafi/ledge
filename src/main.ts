@@ -176,7 +176,6 @@ function renderBar(): void {
   paint("transcribe", "transcribe", { "live-dot": state.transcribe.status.phase !== "idle" });
   paint("monitors", "monitorOff", {});
   paint("settings", "sliders", { badge: !!state.sync?.update });
-  paint("grip", "grip", {});
 
   const sync = state.sync;
   const live = !!sync?.enabled && !!sync.peers.some((p) => p.dock);
@@ -433,8 +432,12 @@ function onHoldKey(e: KeyboardEvent): void {
 
 // ---------- shortcuts ----------
 function runShortcut(id: ActionId): void {
-  if (id === "mic") void toggleMute("input");
+  if (id === "dock") setExpanded(!state.expanded);
+  else if (id === "dock-open" || id === "dock-close") setExpanded(id === "dock-open");
+  else if (id === "mic") void toggleMute("input");
+  else if (id === "mic-on" || id === "mic-off") void setMuted("input", id === "mic-off");
   else if (id === "speaker") void toggleMute("output");
+  else if (id === "speaker-on" || id === "speaker-off") void setMuted("output", id === "speaker-off");
   else if (id === "play" || id === "next" || id === "prev") void run(() => api.media(id));
   else if (id === "meet") void run(async () => notice(await api.meetCamera()));
   else if (id === "draw") void run(() => setDrawing(!state.drawing));
@@ -451,7 +454,7 @@ function runShortcut(id: ActionId): void {
 
 async function registerShortcuts(): Promise<void> {
   const failed = await applyShortcuts(state.shortcuts, runShortcut);
-  const names = ACTIONS.filter((a) => failed.includes(a.id)).map((a) => a.label);
+  const names = ACTIONS.filter((a) => failed.includes(a.id)).map((a) => `${a.group}: ${a.label}`);
   if (names.length) notice(`Shortcut already used by another app: ${names.join(", ")}`);
 }
 
@@ -497,16 +500,19 @@ async function refreshAudio(): Promise<void> {
   }
 }
 
-async function toggleMute(kind: AudioKind): Promise<void> {
+function toggleMute(kind: AudioKind): Promise<void> {
   const side = kind === "input" ? state.audio?.input : state.audio?.output;
-  const unmuting = side?.muted ?? false;
+  return setMuted(kind, !(side?.muted ?? false));
+}
+
+async function setMuted(kind: AudioKind, muted: boolean): Promise<void> {
   try {
-    await api.setMute(kind, !unmuting);
+    await api.setMute(kind, muted);
   } catch (e) {
     notice(errorText(e));
   }
   await refreshAudio();
-  if (!unmuting) return;
+  if (muted) return;
   // Some other app (mic-mute utility, dictation tool, macro pad) may force it back — say so instead of flipping silently.
   await new Promise((r) => setTimeout(r, REMUTE_CHECK_MS));
   await refreshAudio();
@@ -612,7 +618,6 @@ handle.addEventListener("click", (e) => {
   setExpanded(true);
 });
 handle.addEventListener("pointerdown", pressHandle);
-tool("grip").addEventListener("mousedown", startDrag);
 
 // ---------- toolbar layout ----------
 /** Puts the bar's tools in the layout's order (before the settings separator) and hides switched-off ones. */
@@ -820,7 +825,7 @@ async function refreshBatteries(): Promise<void> {
 }
 
 // ---------- moving the dock ----------
-// The grip, or the collapsed tab, starts a native window drag; once moves settle, the dock snaps to the nearest edge of
+// The collapsed tab starts a native window drag; once moves settle, the dock snaps to the nearest edge of
 // whichever screen it was dropped on, keeping the spot along that edge.
 const DROP_SETTLE_MS = 250;
 const DRAG_GIVE_UP_MS = 4000; // a click without a drag must not leave us listening

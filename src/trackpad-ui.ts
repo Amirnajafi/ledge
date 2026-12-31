@@ -1,11 +1,13 @@
 // Settings → Trackpad: a drawn trackpad whose 4 edges (slide) and 4 corners (double-tap) are each configurable.
 import { icons } from "./icons";
-import { ACTIONS, type ActionId } from "./shortcuts";
+import type { ActionId } from "./shortcuts";
 
 export type PadSlide = "off" | "volume" | "brightness" | "warmth" | "tracks";
 export type PadSide = "left" | "right" | "top" | "bottom";
 export type PadZone = PadSide | "c0" | "c1" | "c2" | "c3"; // corners: top-left, top-right, bottom-left, bottom-right
-export type PadCorner = ActionId | "";
+/** The separate on and off keys are for the keyboard: a corner toggles. */
+type CornerAction = Exclude<ActionId, `${string}-${"on" | "off" | "open" | "close"}`>;
+export type PadCorner = CornerAction | "";
 export interface PadSettings { left: PadSlide; right: PadSlide; top: PadSlide; bottom: PadSlide; corners: PadCorner[]; hold: number }
 
 export const PAD_DEFAULTS: PadSettings = { left: "off", right: "off", top: "off", bottom: "off", corners: ["", "", "", ""], hold: 0 };
@@ -27,7 +29,8 @@ const SLIDES: Record<PadSlide, { label: string; icon: string }> = {
   tracks: { label: "Skip tracks", icon: icons.next },
 };
 
-const CORNER_ACTIONS: Record<ActionId, { label: string; icon: string }> = {
+const CORNER_ACTIONS: Record<CornerAction, { label: string; icon: string }> = {
+  dock: { label: "Open / close Ledge", icon: icons.chevron },
   speaker: { label: "Mute sound", icon: icons.speakerOff },
   mic: { label: "Mute mic", icon: icons.micOff },
   play: { label: "Play / pause", icon: icons.playPause },
@@ -40,6 +43,7 @@ const CORNER_ACTIONS: Record<ActionId, { label: string; icon: string }> = {
   monitors: { label: "Monitors off", icon: icons.monitorOff },
 };
 
+const isCornerAction = (x: unknown): x is CornerAction => Object.keys(CORNER_ACTIONS).includes(String(x));
 const isSide = (z: PadZone): z is PadSide => (SIDES as string[]).includes(z);
 const cornerIndex = (z: PadZone): number => CORNERS.indexOf(z as (typeof CORNERS)[number]);
 
@@ -48,7 +52,7 @@ export function parsePad(raw: string): PadSettings {
   try {
     const v = JSON.parse(raw) as Partial<Record<string, unknown>>;
     const slide = (x: unknown): PadSlide => (typeof x === "string" && x in SLIDES ? (x as PadSlide) : "off");
-    const corner = (x: unknown): PadCorner => (ACTIONS.some((a) => a.id === x) ? (x as ActionId) : "");
+    const corner = (x: unknown): PadCorner => (isCornerAction(x) ? x : "");
     const corners = Array.isArray(v.corners) ? v.corners : [];
     return {
       left: slide(v.left),
@@ -72,13 +76,13 @@ export function padForRust(p: PadSettings) {
 export function setZone(p: PadSettings, zone: PadZone, value: string): PadSettings {
   if (isSide(zone)) return value in SLIDES ? { ...p, [zone]: value as PadSlide } : p;
   const i = cornerIndex(zone);
-  const v: PadCorner = ACTIONS.some((a) => a.id === value) ? (value as ActionId) : "";
+  const v: PadCorner = isCornerAction(value) ? value : "";
   return { ...p, corners: p.corners.map((c, j) => (j === i ? v : c)) };
 }
 
 function zoneButton(p: PadSettings, zone: PadZone, selected: PadZone): string {
   const on = isSide(zone) ? p[zone] !== "off" : p.corners[cornerIndex(zone)] !== "";
-  const icon = isSide(zone) ? SLIDES[p[zone]].icon : on ? CORNER_ACTIONS[p.corners[cornerIndex(zone)] as ActionId].icon : "";
+  const icon = isSide(zone) ? SLIDES[p[zone]].icon : on ? CORNER_ACTIONS[p.corners[cornerIndex(zone)] as CornerAction].icon : "";
   const name = isSide(zone) ? `${zone[0].toUpperCase()}${zone.slice(1)} edge` : CORNER_NAMES[cornerIndex(zone)];
   const kind = isSide(zone) ? `pad-edge ${zone}` : `pad-corner ${zone}`;
   return `<button class="${kind}${on ? " on" : ""}" data-zone="${zone}" aria-pressed="${zone === selected}" aria-label="${name}">${icon}</button>`;
@@ -96,7 +100,7 @@ function editor(p: PadSettings, zone: PadZone): string {
   const cur = p.corners[cornerIndex(zone)];
   const chips = [`<button class="chip" data-pad-value="" aria-pressed="${cur === ""}">Off</button>`]
     .concat(
-      ACTIONS.map(({ id }) => `<button class="chip" data-pad-value="${id}" aria-pressed="${cur === id}">${CORNER_ACTIONS[id].icon}${CORNER_ACTIONS[id].label}</button>`),
+      (Object.keys(CORNER_ACTIONS) as CornerAction[]).map((id) => `<button class="chip" data-pad-value="${id}" aria-pressed="${cur === id}">${CORNER_ACTIONS[id].icon}${CORNER_ACTIONS[id].label}</button>`),
     )
     .join("");
   return `<p class="pad-title"><b>${CORNER_NAMES[cornerIndex(zone)]}</b> · ${p.hold ? `hold ${holdLabel(p.hold)} and ` : ""}double-tap</p><div class="chips">${chips}</div>`;

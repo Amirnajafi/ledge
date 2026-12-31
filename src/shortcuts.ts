@@ -2,16 +2,23 @@
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
 
 export const ACTIONS = [
-  { id: "mic", label: "Mic mute / unmute" },
-  { id: "speaker", label: "Speaker mute / unmute" },
-  { id: "play", label: "Play / pause" },
-  { id: "next", label: "Next track" },
-  { id: "prev", label: "Previous track" },
-  { id: "meet", label: "Meet camera on / off" },
-  { id: "mirror", label: "Show / hide camera mirror" },
-  { id: "mouse", label: "Magic Mouse taps on / off" },
-  { id: "draw", label: "Pen: draw on screen" },
-  { id: "monitors", label: "Turn the monitors off" },
+  { id: "dock", group: "Ledge", label: "Open / close" },
+  { id: "dock-open", group: "Ledge", label: "Open" },
+  { id: "dock-close", group: "Ledge", label: "Close" },
+  { id: "mic", group: "Microphone", label: "Mute / unmute" },
+  { id: "mic-on", group: "Microphone", label: "Unmute (on)" },
+  { id: "mic-off", group: "Microphone", label: "Mute (off)" },
+  { id: "speaker", group: "Speaker", label: "Mute / unmute" },
+  { id: "speaker-on", group: "Speaker", label: "Unmute (on)" },
+  { id: "speaker-off", group: "Speaker", label: "Mute (off)" },
+  { id: "play", group: "Media", label: "Play / pause" },
+  { id: "next", group: "Media", label: "Next track" },
+  { id: "prev", group: "Media", label: "Previous track" },
+  { id: "meet", group: "Tools", label: "Meet camera on / off" },
+  { id: "mirror", group: "Tools", label: "Show / hide camera mirror" },
+  { id: "mouse", group: "Tools", label: "Magic Mouse taps on / off" },
+  { id: "draw", group: "Tools", label: "Pen: draw on screen" },
+  { id: "monitors", group: "Tools", label: "Turn the monitors off" },
 ] as const;
 
 export type ActionId = (typeof ACTIONS)[number]["id"];

@@ -19,8 +19,7 @@
 ---
 
 Ledge sits on any edge of any screen. Collapsed, it's a thin tab. Click it and a row of tools slides out.
-Drag the grip to move the dock to another edge or another monitor; it snaps to the nearest edge and remembers where you left it.
-When it's collapsed, drag the tab itself.
+To move it, collapse it and drag the tab to another edge or another monitor; it snaps to the nearest edge and remembers where you left it.
 
 ## Features
 
@@ -40,7 +39,7 @@ When it's collapsed, drag the tab itself.
 Plus:
 
 - **Customisable toolbar.** Show or hide each tool and drag to reorder them (Settings → Toolbar).
-- **Global shortcuts** for every action, recorded in Settings → Keys.
+- **Global shortcuts** for every action, recorded in Settings → Keys. Ledge itself, the microphone and the speaker each have a toggle plus separate on and off keys.
 - **Battery warning.** The Bluetooth icon turns yellow below 20% and red below 10%.
 - **Magic Mouse and trackpad extras (macOS).** Tap to click and right/middle-click taps for the Magic Mouse. Slide along a trackpad edge for volume, brightness, blue light or tracks (brightness and blue light change only the screen the pointer is on), and tap a corner to run an action. A bar at the right of that screen shows the percentage as it changes. Record a hold key (say ⌃) and gestures run only while you hold it, anywhere on that half of the trackpad.
 - **Settings sync.** One button copies your shortcuts, toolbar, pen and device choices to every other machine.

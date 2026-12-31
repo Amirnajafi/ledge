@@ -174,6 +174,7 @@ function renderBar(): void {
   tool("pen").classList.toggle("on", state.drawing);
   paint("files", "files", { "live-dot": state.transfers.some((t) => t.state === "active") });
   paint("transcribe", "transcribe", { "live-dot": state.transcribe.status.phase !== "idle" });
+  paint("monitors", "monitorOff", {});
   paint("settings", "sliders", { badge: !!state.sync?.update });
   paint("grip", "grip", {});
 
@@ -437,6 +438,7 @@ function runShortcut(id: ActionId): void {
   else if (id === "play" || id === "next" || id === "prev") void run(() => api.media(id));
   else if (id === "meet") void run(async () => notice(await api.meetCamera()));
   else if (id === "draw") void run(() => setDrawing(!state.drawing));
+  else if (id === "monitors") void run(() => monitorsOff(false));
   else if (id === "mouse") {
     const on = !state.mouse.tap;
     void run(() => setMouse({ ...state.mouse, tap: on }));
@@ -527,6 +529,13 @@ function toggleCamSize(btn: HTMLElement): void {
   save("camBig", state.camBig ? "1" : "0");
   panel.classList.toggle("big", state.camBig);
   btn.outerHTML = camSizeButton(state.camBig);
+}
+
+// ---------- monitors ----------
+async function monitorsOff(everywhere: boolean): Promise<void> {
+  if (!everywhere) notice("Monitors off once you let go of the mouse. Any key or movement brings them back.");
+  const took = await api.monitorsOff(everywhere);
+  if (everywhere) notice(`Monitors off here${took.length ? ` and on ${took.join(", ")}` : ". No other computer took it (is Ledge up to date there?)"}`);
 }
 
 // ---------- permissions ----------
@@ -684,6 +693,7 @@ bar.addEventListener("click", (e) => {
   else if (name === "media") void run(() => api.media("play"));
   else if (name === "camera") void run(async () => notice(await api.meetCamera()));
   else if (name === "pen") void run(() => setDrawing(!state.drawing));
+  else if (name === "monitors") void run(() => monitorsOff(false));
   else if (name === "bluetooth") {
     openPanel(name);
     void run(refreshBatteries);
@@ -697,7 +707,7 @@ if (syncedFrom) {
 
 bar.addEventListener("contextmenu", (e) => {
   const name = (e.target as HTMLElement).closest<HTMLElement>("[data-tool]")?.dataset.tool;
-  if (name === "mic" || name === "speaker" || name === "media" || name === "camera") openPanel(name);
+  if (name === "mic" || name === "speaker" || name === "media" || name === "camera" || name === "monitors") openPanel(name);
   else if (name === "pen") openSettingsTab("draw");
   else if (name === "transcribe") openSettingsTab(name);
 });
@@ -763,6 +773,7 @@ panel.addEventListener("click", (e) => {
     refreshPanelIf("clipboard");
   });
   else if (action === "cam-size") toggleCamSize(t);
+  else if (action === "monitors" || action === "monitors-all") void run(() => monitorsOff(action === "monitors-all"));
   else if (action === "quit") void api.quit();
   else if (action === "sync-settings") void run(pushSettings);
   else if (action === "check-update") void checkUpdate();
@@ -886,7 +897,7 @@ void listen<SyncSnapshot>("sync", ({ payload }) => {
   state.sync = payload;
   autoUpdate();
   renderBar();
-  refreshPanelIf("clipboard", "settings");
+  refreshPanelIf("clipboard", "monitors", "settings");
   if (payload.last?.incoming && payload.last.at > prevAt) pulse("clipboard");
 });
 

@@ -37,6 +37,7 @@ const CORNER_ACTIONS: Record<ActionId, { label: string; icon: string }> = {
   mirror: { label: "Mirror", icon: icons.enlarge },
   mouse: { label: "Mouse taps", icon: icons.mouse },
   draw: { label: "Pen", icon: icons.pen },
+  monitors: { label: "Monitors off", icon: icons.monitorOff },
 };
 
 const isSide = (z: PadZone): z is PadSide => (SIDES as string[]).includes(z);

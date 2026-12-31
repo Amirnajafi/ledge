@@ -73,7 +73,7 @@ pub struct Snapshot {
     /// Our listener is up, so other devices can reach this Ledge.
     pub listening: bool,
     pub version: &'static str,
-    /// A same-OS peer running a newer Ledge we can update from.
+    /// A same-OS peer running a newer Ledge we can update from; none while the monitors are off, as updating restarts Ledge.
     pub update: Option<Peer>,
     pub me: Option<String>,
     pub peers: Vec<Peer>,
@@ -95,6 +95,8 @@ enum Msg {
     Clip { from: String, text: String },
     /// The dock's settings as a JSON object of storage key → value.
     Settings { from: String, json: String },
+    /// Turn that computer's monitors off.
+    MonitorsOff { from: String },
     /// Followed on the wire by exactly `size` raw bytes.
     File { from: String, name: String, size: u64 },
     Ok,
@@ -121,7 +123,7 @@ impl Sync {
             version: update::VERSION,
             update: peers
                 .iter()
-                .filter(|p| p.online && p.dock && p.os == MY_OS)
+                .filter(|p| p.online && p.dock && p.os == MY_OS && !crate::monitors::off())
                 .filter(|p| p.version.as_deref().is_some_and(|v| update::newer(v, update::VERSION)))
                 .reduce(|a, b| if update::newer(b.version.as_deref().unwrap_or(""), a.version.as_deref().unwrap_or("")) { b } else { a })
                 .cloned(),
@@ -145,6 +147,15 @@ impl Sync {
         let preview: String = text.chars().take(80).collect();
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         *self.last.lock().unwrap() = Some(LastClip { peer: peer.into(), incoming, preview, at });
+    }
+
+    fn docks_online(&self) -> Vec<Peer> {
+        self.peers.lock().unwrap().iter().filter(|p| p.dock && p.online).cloned().collect()
+    }
+
+    /// Asks every other dock to turn its monitors off; returns the names that did.
+    pub fn monitors_off_elsewhere(&self) -> Vec<String> {
+        tell(&self.docks_online(), &Msg::MonitorsOff { from: self.my_name() })
     }
 
     fn mark_dock(&self, ip: &str) {
@@ -231,6 +242,22 @@ fn send(ip: &str, msg: &Msg) -> std::io::Result<Option<Msg>> {
     finish(open(ip, msg, IO_TIMEOUT)?)
 }
 
+/// Sends `msg` to all of them at once; returns the names that confirmed it. An older Ledge ignores what it doesn't know.
+fn tell(targets: &[Peer], msg: &Msg) -> Vec<String> {
+    thread::scope(|sc| {
+        let jobs: Vec<_> = targets.iter().map(|p| (p, sc.spawn(|| send(&p.ip, msg)))).collect();
+        jobs.into_iter()
+            .filter_map(|(p, j)| match j.join() {
+                Ok(Ok(Some(Msg::Ok))) => Some(p.name.clone()),
+                other => {
+                    eprintln!("[sync] {} didn't confirm: {other:?}", p.name);
+                    None
+                }
+            })
+            .collect()
+    })
+}
+
 fn refresh(sync: &Sync, app: &AppHandle) {
     let Some((me, mut peers)) = local_status() else {
         *sync.me.lock().unwrap() = None;
@@ -283,6 +310,12 @@ fn handle(sync: &Sync, app: &AppHandle, mut s: TcpStream) -> std::io::Result<()>
         Ok(Msg::Settings { from, json }) if json.len() <= MAX_TEXT => {
             sync.mark_dock(&peer_ip.to_string());
             let _ = app.emit("settings-sync", serde_json::json!({ "from": from, "json": json }));
+            Msg::Ok
+        }
+        Ok(Msg::MonitorsOff { from }) => {
+            sync.mark_dock(&peer_ip.to_string());
+            crate::diag::log(&format!("monitors: off, asked by {from}"));
+            crate::monitors::turn_off();
             Msg::Ok
         }
         Ok(Msg::File { from, name, size }) => {
@@ -388,7 +421,7 @@ fn watch_clipboard(sync: Arc<Sync>, app: AppHandle) {
             continue;
         }
         let Some(text) = clip::read_text().filter(|t| !t.is_empty() && t.len() <= MAX_TEXT) else { continue };
-        let targets: Vec<Peer> = sync.peers.lock().unwrap().iter().filter(|p| p.dock && p.online).cloned().collect();
+        let targets: Vec<Peer> = sync.docks_online();
         if targets.is_empty() {
             continue;
         }
@@ -439,23 +472,12 @@ pub fn settings_push(sync: State<'_, Arc<Sync>>, json: String) -> Result<Vec<Str
     if json.len() > MAX_TEXT || !serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|v| v.is_object()) {
         return Err("settings aren't a JSON object".into());
     }
-    let targets: Vec<Peer> = sync.peers.lock().unwrap().iter().filter(|p| p.dock && p.online).cloned().collect();
+    let targets: Vec<Peer> = sync.docks_online();
     if targets.is_empty() {
         return Err("No other device with Ledge is online".into());
     }
     let msg = Msg::Settings { from: sync.my_name(), json };
-    let took = thread::scope(|sc| {
-        let jobs: Vec<_> = targets.iter().map(|p| (p, sc.spawn(|| send(&p.ip, &msg)))).collect();
-        jobs.into_iter()
-            .filter_map(|(p, j)| match j.join() {
-                Ok(Ok(Some(Msg::Ok))) => Some(p.name.clone()),
-                other => {
-                    eprintln!("[sync] settings to {} failed: {other:?}", p.name);
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-    });
+    let took = tell(&targets, &msg);
     if took.is_empty() { Err("No device took the settings (is Ledge up to date there?)".into()) } else { Ok(took) }
 }
 

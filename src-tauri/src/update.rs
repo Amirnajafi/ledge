@@ -211,6 +211,9 @@ pub fn start(app: &AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK);
         loop {
+            while crate::monitors::off() {
+                std::thread::sleep(Duration::from_secs(60)); // restarting now would let the computer sleep
+            }
             match update_from_github(&app) {
                 Ok(true) => return,
                 Ok(false) => {}

@@ -39,7 +39,7 @@ function penTab(p: PenStyle, drawing: boolean): string {
     <p class="hint">Draw on any screen, or straight across from one to the next. Right-click undoes the last stroke. Turning the pen off clears the screen. The dock stays on top so you can always switch it off.</p>`;
 }
 
-export type PanelId = "mic" | "speaker" | "bluetooth" | "media" | "camera" | "clipboard" | "files" | "transcribe" | "settings" | "notice";
+export type PanelId = "mic" | "speaker" | "bluetooth" | "media" | "camera" | "clipboard" | "files" | "transcribe" | "monitors" | "settings" | "notice";
 
 export const BATTERY_LOW = 20;
 export const BATTERY_CRITICAL = 10;
@@ -179,6 +179,17 @@ function filesPanel(sync: SyncSnapshot | null, target: string | null, transfers:
     ${drop}${list}`;
 }
 
+function monitorsPanel(sync: SyncSnapshot | null): string {
+  const others = (sync?.peers ?? []).filter((p) => p.dock && p.online).map((p) => esc(p.name));
+  const all = others.length
+    ? `<button class="row" data-action="monitors-all"><span class="ico-sm">${icons.monitorOff}</span>
+        <span class="xfer-body"><span class="name">All my computers</span><span class="meta">also ${others.join(", ")}</span></span></button>`
+    : "";
+  return `<h2>Monitors off</h2>
+    <div class="list"><button class="row" data-action="monitors"><span class="ico-sm">${icons.monitorOff}</span><span class="name">This computer</span></button>${all}</div>
+    <p class="hint">The computer keeps running. Any key or mouse movement turns its monitors back on.${others.length ? " Each computer wakes on its own." : " Your other computers show up here when Ledge is running on them."}</p>`;
+}
+
 const PERM_LABEL: Record<Permission["status"], string> = {
   granted: "Allowed",
   denied: "Open settings",
@@ -296,6 +307,8 @@ export function panelHtml(id: PanelId, d: PanelData): string {
       return filesPanel(d.sync, d.filesTarget, d.transfers);
     case "transcribe":
       return transcribePanel(d.transcribe);
+    case "monitors":
+      return monitorsPanel(d.sync);
     case "settings":
       return settingsPanel(d);
     case "notice":

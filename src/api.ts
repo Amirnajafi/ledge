@@ -47,6 +47,8 @@ export const api = {
   checkUpdate: (): Promise<string> => invoke("update_check"),
   /** Pen overlay on/off; a new style while on applies live. Returns whether it's on. */
   drawSet: (on: boolean, style: PenStyle): Promise<boolean> => invoke("draw_set", { on, style }),
+  /** Any input turns them back on. Returns the other computers that took it. */
+  monitorsOff: (everywhere: boolean): Promise<string[]> => invoke("monitors_off", { everywhere }),
   /** Returns how many Magic Mice are connected. */
   mouseConfigure: (settings: MouseSettings): Promise<number> => invoke("mouse_configure", { settings }),
   mouseStatus: (): Promise<number> => invoke("mouse_status"),

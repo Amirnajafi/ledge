@@ -1,6 +1,6 @@
 [package]
 name = "edge-dock"
-version = "0.1.27"
+version = "0.1.28"
 description = "Edge dock with mic, media, camera and clipboard sync"
 authors = ["you"]
 edition = "2024"

@@ -19,6 +19,13 @@ pub enum Slide {
     Tracks,
 }
 
+impl Slide {
+    /// Drives a 0…1 level, as opposed to skipping tracks.
+    fn has_level(self) -> bool {
+        matches!(self, Slide::Volume | Slide::Brightness | Slide::Warmth)
+    }
+}
+
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct TrackpadSettings {
     pub left: Slide,
@@ -62,8 +69,8 @@ impl Side {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Effect {
-    /// A slide took over the finger: freeze the cursor.
-    Begin,
+    /// A slide took over the finger: freeze the cursor. Carries the level it starts from.
+    Begin(Slide, f64),
     Level(Slide, f64),
     /// The level crossed a 1/16 step: haptic tick.
     Tick,
@@ -235,7 +242,7 @@ impl Engine {
                 return;
             }
             g.moved = true;
-            out.push(Effect::Begin);
+            out.push(Effect::Begin(action, start));
         }
         match action {
             Slide::Volume | Slide::Brightness | Slide::Warmth => {
@@ -282,13 +289,13 @@ impl Engine {
 
 fn slide_kind(side: Side, s: &TrackpadSettings, level: &impl Fn(Slide) -> f64) -> Kind {
     let action = s.slide(side);
-    let start = if matches!(action, Slide::Volume | Slide::Brightness | Slide::Warmth) { level(action) } else { 0.0 };
+    let start = if action.has_level() { level(action) } else { 0.0 };
     Kind::Slide { side, action, start }
 }
 
 #[tauri::command]
-pub fn trackpad_configure(settings: TrackpadSettings) -> usize {
-    imp::configure(settings);
+pub fn trackpad_configure(app: tauri::AppHandle, settings: TrackpadSettings) -> usize {
+    imp::configure(&app, settings);
     imp::connected()
 }
 
@@ -336,7 +343,10 @@ mod imp {
     static APP: OnceLock<AppHandle> = OnceLock::new();
     static CONNECTED: AtomicUsize = AtomicUsize::new(0);
 
-    pub fn configure(s: TrackpadSettings) {
+    pub fn configure(app: &AppHandle, s: TrackpadSettings) {
+        if [s.left, s.right, s.top, s.bottom].iter().any(|a| a.has_level()) {
+            crate::hud::prepare(app);
+        }
         *SETTINGS.lock().unwrap() = s;
     }
 
@@ -396,11 +406,19 @@ mod imp {
     }
 
     fn apply(e: Effect) {
+        if let (Effect::Begin(kind, v) | Effect::Level(kind, v), Some(app)) = (e, APP.get()) {
+            if kind.has_level() {
+                crate::hud::show(app, kind, v);
+            }
+        }
         match e {
             // No cursor hiding: a background app's hide count only bites once Ledge is active,
             // so an unmatched hide made the pointer vanish after clicking the dock. Pinning is enough.
-            Effect::Begin => *ANCHOR.lock().unwrap() = cursor(),
-            Effect::End => *ANCHOR.lock().unwrap() = None,
+            Effect::Begin(..) => *ANCHOR.lock().unwrap() = cursor(),
+            Effect::End => {
+                *ANCHOR.lock().unwrap() = None;
+                crate::hud::release();
+            }
             Effect::Level(Slide::Volume, v) => crate::audio::set_output_level(v as f32),
             // the pointer is pinned during a slide, so "active" stays the screen the slide began on
             Effect::Level(Slide::Brightness, v) => crate::display::set_brightness(crate::display::active(), v),
@@ -444,7 +462,7 @@ mod imp {
 mod imp {
     use super::TrackpadSettings;
     // shortcut: trackpad edges are macOS-only (Windows precision touchpads need a different API)
-    pub fn configure(_s: TrackpadSettings) {}
+    pub fn configure(_app: &tauri::AppHandle, _s: TrackpadSettings) {}
     pub fn connected() -> usize {
         0
     }
@@ -473,7 +491,7 @@ mod tests {
     fn sliding_up_the_right_edge_raises_volume() {
         let mut e = Engine::default();
         let fx = drag(&mut e, &[(0.95, 0.4), (0.95, 0.45), (0.95, 0.55), (0.95, 0.7)], 0.0);
-        assert_eq!(fx.first(), Some(&Effect::Begin));
+        assert_eq!(fx.first(), Some(&Effect::Begin(Slide::Volume, 0.5)));
         assert!(fx.iter().any(|f| matches!(f, Effect::Level(Slide::Volume, v) if *v > 0.8)));
         assert!(fx.contains(&Effect::Tick));
         assert_eq!(fx.last(), Some(&Effect::End));
@@ -546,7 +564,7 @@ mod tests {
     fn the_hold_key_can_go_down_or_up_mid_touch() {
         let mut e = Engine::default();
         let fx = hold_drag(&mut e, &[(0.6, 0.1, false), (0.6, 0.4, false), (0.6, 0.4, true), (0.6, 0.45, true)]);
-        assert_eq!(fx.first(), Some(&Effect::Begin));
+        assert_eq!(fx.first(), Some(&Effect::Begin(Slide::Volume, 0.5)));
         // measured from where the key went down, not from where the finger landed
         assert!(fx.iter().all(|f| !matches!(f, Effect::Level(_, v) if *v > 0.6)), "{fx:?}");
         assert_eq!(e.frame(&[(0.6, 0.5)], 0.1, &HOLD, false, |_| 0.5), vec![Effect::End]);

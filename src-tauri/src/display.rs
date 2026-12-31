@@ -23,12 +23,20 @@ mod imp {
         y: f64,
     }
 
+    #[repr(C)]
+    struct Bounds {
+        origin: Point,
+        width: f64,
+        height: f64,
+    }
+
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGEventCreate(source: *const c_void) -> *mut c_void;
         fn CGEventGetLocation(e: *mut c_void) -> Point;
         fn CGGetDisplaysWithPoint(p: Point, max: u32, out: *mut u32, count: *mut u32) -> i32;
         fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(d: u32) -> Bounds;
         #[allow(clippy::too_many_arguments)]
         fn CGSetDisplayTransferByFormula(
             d: u32,
@@ -109,6 +117,12 @@ mod imp {
         }
     }
 
+    /// x, y, width, height on the desktop, in points from the top left of the main screen.
+    pub fn bounds(id: u32) -> (f64, f64, f64, f64) {
+        let b = unsafe { CGDisplayBounds(id) };
+        (b.origin.x, b.origin.y, b.width, b.height)
+    }
+
     fn hardware_level(id: u32) -> Option<f64> {
         let b = backlight()?;
         let mut v = 0f32;
@@ -142,7 +156,7 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{active, brightness, set_brightness, set_warmth, warmth};
+pub use imp::{active, bounds, brightness, set_brightness, set_warmth, warmth};
 
 #[cfg(test)]
 mod tests {

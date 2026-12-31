@@ -290,6 +290,7 @@ button.row:disabled:hover { background: none; }
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
 }
 
+.row.shortcut:has(small) .name { white-space: normal; }
 .row.shortcut kbd {
   flex: none; font: 600 var(--text-sm)/1 ui-monospace, SFMono-Regular, monospace; letter-spacing: 0.04em;
   padding: 4px 7px; border-radius: 6px; background: var(--hover); color: var(--ink);
@@ -299,7 +300,7 @@ button.row:disabled:hover { background: none; }
 @keyframes rec-pulse { 50% { opacity: 0.55; } }
 @media (prefers-reduced-motion: reduce) { .row.shortcut.recording kbd { animation: none; } }
 
-.row.toggle .name small { display: block; font-size: var(--text-sm); font-weight: 400; color: var(--ink-soft); }
+.row.shortcut .name small, .row.toggle .name small { display: block; font-size: var(--text-sm); font-weight: 400; color: var(--ink-soft); }
 .row.toggle .knob { width: 34px; height: 20px; border-radius: 10px; background: var(--hairline); position: relative; flex: none; transition: background var(--normal); }
 .row.toggle .knob::after {
   content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
@@ -322,6 +323,8 @@ button.row:disabled:hover { background: none; }
 .tab-badge { position: absolute; top: 4px; right: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
 /* fixed height: the panel keeps one size on every tab, so the tabs stay put and content starts at the top */
 .tab-body { display: flex; flex-direction: column; gap: 10px; height: 420px; overflow-y: auto; }
+/* scroll when a tab is too long: a .list would otherwise be squashed to a sliver */
+.tab-body > * { flex: none; }
 
 /* ---------- trackpad drawing ---------- */
 .pad { padding: 4px 2px 2px; }

@@ -41,7 +41,7 @@ Plus:
 - **Customisable toolbar.** Show or hide each tool and drag to reorder them (Settings → Toolbar).
 - **Global shortcuts** for every action, recorded in Settings → Keys.
 - **Battery warning.** The Bluetooth icon turns yellow below 20% and red below 10%.
-- **Magic Mouse and trackpad extras (macOS).** Tap to click and right/middle-click taps for the Magic Mouse. Slide along a trackpad edge for volume, brightness, blue light or tracks (brightness and blue light change only the screen the pointer is on), and tap a corner to run an action. Record a hold key (say ⌃) and gestures run only while you hold it, anywhere on that half of the trackpad.
+- **Magic Mouse and trackpad extras (macOS).** Tap to click and right/middle-click taps for the Magic Mouse. Slide along a trackpad edge for volume, brightness, blue light or tracks (brightness and blue light change only the screen the pointer is on), and tap a corner to run an action. A bar at the right of that screen shows the percentage as it changes. Record a hold key (say ⌃) and gestures run only while you hold it, anywhere on that half of the trackpad.
 - **Settings sync.** One button copies your shortcuts, toolbar, pen and device choices to every other machine.
 - **Automatic updates** from this repository's releases (see [Updates](#updates)).
 

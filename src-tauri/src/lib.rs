@@ -7,6 +7,8 @@ mod display;
 mod dock;
 mod draw;
 mod files;
+#[cfg(target_os = "macos")]
+mod hud;
 mod media;
 mod meet;
 mod mouse;

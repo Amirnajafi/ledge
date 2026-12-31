@@ -4,7 +4,8 @@
   "description": "Capability for the dock window",
   "windows": [
     "main",
-    "draw-*"
+    "draw-*",
+    "hud"
   ],
   "permissions": [
     "core:default",

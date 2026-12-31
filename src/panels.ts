@@ -192,14 +192,14 @@ function monitorsPanel(sync: SyncSnapshot | null): string {
 
 const PERM_LABEL: Record<Permission["status"], string> = {
   granted: "Allowed",
-  denied: "Open settings",
+  denied: "Allow…",
   "not-asked": "Allow…",
   unknown: "Open settings",
 };
 
-// Unsigned rebuilds look like a new app to macOS, so an "on" switch can belong to an older Ledge.
+// macOS ties a switch to the certificate of the Ledge that asked, so an "on" switch can belong to an older one; Rust clears it.
 const permHint = (p: Permission): string =>
-  p.id === "accessibility" && p.status === "denied" ? "Already on? Select Ledge, press –, then Allow again" : p.why;
+  p.id === "accessibility" && p.status === "denied" ? "Already on in System Settings? That was saved for an older Ledge. Click, then switch it on once more" : p.why;
 
 function permissionsList(perms: Permission[] | null): string {
   if (!perms) return `<p class="hint">Checking permissions…</p>`;

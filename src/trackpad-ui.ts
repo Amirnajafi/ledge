@@ -114,7 +114,7 @@ export function trackpadTab(p: PadSettings, zone: PadZone, pads: number | null, 
   const status = pads === 0 ? `<p class="hint">No trackpad found.</p>` : "";
   const access = blocked
     ? `<div class="list"><button class="row perm denied" data-perm="accessibility" data-status="denied"><span class="dot perm-dot"></span>
-        <span class="xfer-body"><span class="name">Allow Accessibility</span><span class="meta">Gestures may not work without it. Already on? Remove Ledge from the list, then allow it again</span></span></button></div>`
+        <span class="xfer-body"><span class="name">Allow Accessibility</span><span class="meta">Gestures may not work without it. Already on? That was saved for an older Ledge: click, then switch it on once more</span></span></button></div>`
     : "";
   return `${access}${holdRow(p.hold, recording)}<div class="pad"><div class="pad-surface">${zones}<span class="pad-mark">Pick an edge or a corner</span></div></div>
     ${editor(p, zone)}${status}

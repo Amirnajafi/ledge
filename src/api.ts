@@ -7,7 +7,7 @@ export type Edge = "left" | "right" | "top" | "bottom";
 export type AudioKind = "input" | "output";
 
 export interface Device { id: number; name: string }
-export interface Side { devices: Device[]; default: number; muted: boolean; in_use: boolean }
+export interface Side { devices: Device[]; default: number; muted: boolean; in_use: boolean; apps: string[] }
 export interface AudioState { input: Side; output: Side; camera_in_use: boolean }
 
 export interface Peer { name: string; ip: string; os: string; online: boolean; dock: boolean; version: string | null }

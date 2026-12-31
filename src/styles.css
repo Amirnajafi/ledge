@@ -203,6 +203,9 @@ button.row:hover { background: var(--hover); }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ink-soft); opacity: 0.35; }
 .dot.online { opacity: 0.8; }
+.dot.live { background: var(--ok); opacity: 1; animation: breathe-dot 1.6s ease-in-out infinite; }
+.apps-mic .dot.live { background: var(--mic-live); }
+.apps-mic, .apps-speaker { flex: none; max-height: 130px; }
 .dot.dock { background: var(--ok); opacity: 1; box-shadow: 0 0 0 3px oklch(70% 0.17 150 / 0.2); }
 
 /* toggle */

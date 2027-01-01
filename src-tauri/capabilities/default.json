@@ -5,7 +5,8 @@
   "windows": [
     "main",
     "draw-*",
-    "hud"
+    "hud",
+    "dictate"
   ],
   "permissions": [
     "core:default",

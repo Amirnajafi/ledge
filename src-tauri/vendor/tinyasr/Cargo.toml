@@ -1,0 +1,22 @@
+# TinyASR by Telegram, unchanged source: https://github.com/dkaraush/tinyasr at caecfc07cc1ebc5cc13337642ae7641c56455a6d
+# (Apache-2.0, see LICENSE). Copied because crates.io only has an older GPL release, and the repository
+# carries 2.5 GB of models that Cargo would download as well.
+[package]
+name = "tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/dkaraush/tinyasr"
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[features]
+default = ["std"]
+std = []
+c-api = []
+
+[lints.rust]
+warnings = "allow"

@@ -417,7 +417,7 @@ fn watch_clipboard(sync: Arc<Sync>, app: AppHandle) {
             continue;
         }
         last = cc;
-        if cc == sync.ignore_cc.load(Ordering::SeqCst) || !sync.enabled.load(Ordering::SeqCst) {
+        if cc == sync.ignore_cc.load(Ordering::SeqCst) || clip::is_restored(cc) || !sync.enabled.load(Ordering::SeqCst) {
             continue;
         }
         let Some(text) = clip::read_text().filter(|t| !t.is_empty() && t.len() <= MAX_TEXT) else { continue };
@@ -504,7 +504,7 @@ pub fn files_send(app: AppHandle, sync: State<'_, Arc<Sync>>, ip: String, paths:
 /// Download the newer Ledge from `ip`, verify it, then quit so the swap script can relaunch us.
 #[tauri::command(async)]
 pub fn update_from(app: AppHandle, sync: State<'_, Arc<Sync>>, ip: String) -> Result<(), String> {
-    if crate::transcribe::busy() {
+    if crate::transcribe::busy() || crate::dictate::busy() {
         return Err("End the transcription first: updating restarts Ledge".into());
     }
     let offer = sync.snapshot().update.filter(|p| p.ip == ip).ok_or("No newer Ledge on that device")?;

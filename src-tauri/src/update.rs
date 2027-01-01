@@ -136,7 +136,7 @@ fn pick(json: &str) -> io::Result<Option<(String, String)>> {
 
 /// Download and install a newer release, then quit so the new build takes over. Ok(false) = up to date.
 fn update_from_github(app: &AppHandle) -> io::Result<bool> {
-    if crate::transcribe::busy() {
+    if crate::transcribe::busy() || crate::dictate::busy() {
         return Err(io::Error::other("end the transcription first: updating restarts Ledge"));
     }
     let json = run(curl().args(MAX_TIME).arg(format!("https://api.github.com/repos/{REPO}/releases/latest")))?;

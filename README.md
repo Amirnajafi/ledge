@@ -58,10 +58,10 @@ Download the latest build from [Releases](https://github.com/Amirnajafi/ledge/re
    xattr -dr com.apple.quarantine /Applications/Ledge.app
    ```
 3. Grant what you use when Ledge asks (Settings → Privacy shows each one):
-   - **Accessibility**: media keys and trackpad gestures.
+   - **Accessibility**: typing what you dictate, media keys and trackpad gestures.
    - **Camera**: the mirror.
    - **Automation → Google Chrome**: the Meet camera switch.
-   - **Microphone** and **Screen & System Audio Recording**: transcribing.
+   - **Microphone**: dictating and transcribing. **Screen & System Audio Recording**: transcribing.
 
    For the Meet switch, also turn on **View → Developer → Allow JavaScript from Apple Events** in Chrome.
 
@@ -82,6 +82,7 @@ To start Ledge at login, put a shortcut to it in `shell:startup`.
 | Monitors off | ✓ | ✓ |
 | Clipboard, files, settings sync over Tailscale | ✓ | ✓ |
 | Transcription | ✓ (computer audio needs macOS 14.2+) | ✓ |
+| Hold to talk | ✓ | ✓ |
 | Bluetooth batteries | ✓ | — |
 | Magic Mouse and trackpad gestures | ✓ | — |
 
@@ -99,12 +100,23 @@ The first time, download a speech model in Settings → Transcribe. Everything r
 | Whisper Large v3 Turbo | 99 | Needs a fast computer | 538 MB |
 | Whisper Small | 99 | Medium | 610 MB |
 | Whisper Base | 99 | Fast, less accurate | 198 MB |
+| Telegram TinyASR | 75, a few per download | Instant | about 35 MB |
 
 - Speakers are told apart by voice, so expect a wrong label now and then on very short replies or when people talk over each other.
 - *Me* is the first voice your microphone hears.
 - Tell people when you transcribe them; in many places the law requires it.
 
-The models come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project's releases, and Ledge checks each download against a fixed checksum.
+The models come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project's releases and [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)'s page, and Ledge checks each download against a fixed checksum.
+
+## Hold to talk
+
+Dictate into any app: hold a key, speak, let go. While you speak, a floating line in the active window shows the text; when you let go, it's typed where your cursor is.
+With no text field there, it's copied to the clipboard instead.
+
+Choose the key in **Settings → Transcribe → Hold to talk**: any shortcut, or one key on its own (Fn, right ⌥, right ⌘ or right ⌃; on Windows right Ctrl or right Alt). If a key does nothing, another app may be using it.
+It uses the same models as transcription, and can have its own. TinyASR suits it best: it loads at once and writes while you speak.
+
+On a Mac, your clipboard is put back after the text is typed.
 
 ## Clipboard and file sharing
 
@@ -187,4 +199,4 @@ scripts/        release.sh
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Includes [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram, [Apache-2.0](src-tauri/vendor/tinyasr/LICENSE).

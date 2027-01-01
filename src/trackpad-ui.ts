@@ -5,8 +5,8 @@ import type { ActionId } from "./shortcuts";
 export type PadSlide = "off" | "volume" | "brightness" | "warmth" | "tracks";
 export type PadSide = "left" | "right" | "top" | "bottom";
 export type PadZone = PadSide | "c0" | "c1" | "c2" | "c3"; // corners: top-left, top-right, bottom-left, bottom-right
-/** The separate on and off keys are for the keyboard: a corner toggles. */
-type CornerAction = Exclude<ActionId, `${string}-${"on" | "off" | "open" | "close"}`>;
+/** The separate on and off keys, and the one you hold, are for the keyboard: a corner toggles. */
+type CornerAction = Exclude<ActionId, "dictate" | `${string}-${"on" | "off" | "open" | "close"}`>;
 export type PadCorner = CornerAction | "";
 export interface PadSettings { left: PadSlide; right: PadSlide; top: PadSlide; bottom: PadSlide; corners: PadCorner[]; hold: number }
 

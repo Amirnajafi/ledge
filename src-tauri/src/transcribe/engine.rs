@@ -5,7 +5,7 @@
 use super::speakers::Speakers;
 use serde::Serialize;
 use sherpa_onnx::{
-    FastClusteringConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineSpeakerDiarization, OfflineSpeakerDiarizationConfig,
+    FastClusteringConfig, OfflineRecognizer, OfflineSpeakerDiarization, OfflineSpeakerDiarizationConfig,
     OfflineSpeakerSegmentationModelConfig, OfflineSpeakerSegmentationPyannoteModelConfig, SileroVadModelConfig, SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig,
     VadModelConfig, VoiceActivityDetector,
 };
@@ -21,6 +21,8 @@ const MIN_SPLIT: usize = RATE * 5 / 2;
 /// A turn shorter than this stays with its neighbour.
 const MIN_TURN: f32 = 0.5;
 const LIVE_EVERY: Duration = Duration::from_millis(900);
+/// Dictation shows one person's words while they wait for them.
+const DICTATION_EVERY: Duration = Duration::from_millis(250);
 /// Lines this close in time can be the same words, once from the computer and once through the microphone.
 const ECHO_WINDOW: f64 = 2.0;
 
@@ -51,6 +53,39 @@ pub enum Update {
     Remove(u64),
 }
 
+/// Speech → text for one stretch of sound. The string is the language, where the model needs telling.
+pub enum Recognizer {
+    Large(OfflineRecognizer, String),
+    Tiny(tinyasr::Models, String),
+}
+
+impl Recognizer {
+    pub fn text(&self, samples: &[f32]) -> String {
+        match self {
+            Recognizer::Large(r, language) => {
+                let stream = r.create_stream();
+                if !language.is_empty() {
+                    stream.set_option("language", language);
+                }
+                stream.accept_waveform(RATE as i32, samples);
+                r.decode(&stream);
+                clean(&stream.get_result().map(|r| r.text).unwrap_or_default())
+            }
+            Recognizer::Tiny(m, language) => {
+                let Ok(mut t) = tinyasr::Transcription::new(m, language, tinyasr::DEFAULT_BEAM) else { return String::new() };
+                t.push(samples);
+                t.finish();
+                clean(&joined(&t.by_ref().flatten().collect::<Vec<_>>()))
+            }
+        }
+    }
+}
+
+/// TinyASR's words as text: some languages are written without spaces.
+pub fn joined(words: &[tinyasr::Word]) -> String {
+    words.iter().enumerate().fold(String::new(), |t, (i, w)| t + if i == 0 || w.join { "" } else { " " } + &w.text)
+}
+
 struct Track {
     vad: VoiceActivityDetector,
     /// Samples taken in so far (16 kHz): this source's clock.
@@ -63,8 +98,8 @@ struct Track {
 }
 
 pub struct Engine {
-    recognizer: OfflineRecognizer,
-    language: String,
+    recognizer: Recognizer,
+    live_every: Duration,
     prints: Option<SpeakerEmbeddingExtractor>,
     turns: Option<OfflineSpeakerDiarization>,
     speakers: Speakers,
@@ -94,8 +129,12 @@ fn track(vad: &Path) -> Result<Track, String> {
 }
 
 impl Engine {
-    pub fn new(config: &OfflineRecognizerConfig, language: &str, vad: &Path, voice: &Path, turns: &Path) -> Result<Self, String> {
-        let recognizer = OfflineRecognizer::create(config).ok_or("The model didn't load. Delete it and download it again")?;
+    /// For one person: no telling voices apart, and quicker live text.
+    pub fn dictation(recognizer: Recognizer, vad: &Path) -> Result<Self, String> {
+        Self::build(recognizer, DICTATION_EVERY, vad, None, None)
+    }
+
+    pub fn new(recognizer: Recognizer, vad: &Path, voice: &Path, turns: &Path) -> Result<Self, String> {
         let voice = SpeakerEmbeddingExtractorConfig { model: Some(voice.to_string_lossy().into_owned()), num_threads: 2, ..Default::default() };
         let prints = SpeakerEmbeddingExtractor::create(&voice);
         let turns = OfflineSpeakerDiarization::create(&OfflineSpeakerDiarizationConfig {
@@ -109,9 +148,19 @@ impl Engine {
             min_duration_on: 0.3,
             min_duration_off: 0.3,
         });
+        Self::build(recognizer, LIVE_EVERY, vad, prints, turns)
+    }
+
+    fn build(
+        recognizer: Recognizer,
+        live_every: Duration,
+        vad: &Path,
+        prints: Option<SpeakerEmbeddingExtractor>,
+        turns: Option<OfflineSpeakerDiarization>,
+    ) -> Result<Self, String> {
         Ok(Self {
             recognizer,
-            language: language.to_string(),
+            live_every,
             prints,
             turns,
             speakers: Speakers::default(),
@@ -146,7 +195,7 @@ impl Engine {
                 t.recent.drain(..t.recent.len() - PRE_ROLL);
             }
             if t.talking && !was {
-                t.next_live = Instant::now() + LIVE_EVERY;
+                t.next_live = Instant::now() + self.live_every;
             }
         }
         out
@@ -185,7 +234,7 @@ impl Engine {
     }
 
     fn utterance(&mut self, source: Source, at: f64, samples: &[f32], live: Option<u64>, out: &mut Vec<Update>) -> Option<Update> {
-        let text = self.text(samples);
+        let text = self.recognizer.text(samples);
         let secs = samples.len() as f64 / RATE as f64;
         let end = at + secs;
         let mic = source == Source::Mic;
@@ -232,7 +281,7 @@ impl Engine {
             let samples = t.recent.clone();
             let end = t.pos as f64 / RATE as f64;
             let at = end - samples.len() as f64 / RATE as f64;
-            let text = self.text(&samples);
+            let text = self.recognizer.text(&samples);
             let mic = source == Source::Mic;
             let skip = text.is_empty() || (mic && (self.echo_of_system(at, end, &text) || echoes(&text, &self.system_live)));
             if !mic {
@@ -246,7 +295,7 @@ impl Engine {
                 out.push(Update::Line(Line { id, speaker, at, text, live: true, end, mic }));
             }
             // a slow model must not spend all its time on previews
-            self.tracks[source as usize].next_live = Instant::now() + LIVE_EVERY.max(began.elapsed() * 3);
+            self.tracks[source as usize].next_live = Instant::now() + self.live_every.max(began.elapsed() * 3);
         }
         out
     }
@@ -260,14 +309,14 @@ impl Engine {
         self.finals.iter().any(|l| !l.mic && near(l, at, end) && echoes(text, &l.text))
     }
 
-    fn text(&self, samples: &[f32]) -> String {
-        let stream = self.recognizer.create_stream();
-        if !self.language.is_empty() {
-            stream.set_option("language", &self.language);
-        }
-        stream.accept_waveform(RATE as i32, samples);
-        self.recognizer.decode(&stream);
-        clean(&stream.get_result().map(|r| r.text).unwrap_or_default())
+    /// The model alone, e.g. to go over everything once more.
+    pub fn recognizer(&self) -> &Recognizer {
+        &self.recognizer
+    }
+
+    /// Ready for the next recording, without loading the model again.
+    pub fn into_recognizer(self) -> Recognizer {
+        self.recognizer
     }
 
     fn print(&self, samples: &[f32]) -> Option<Vec<f32>> {
@@ -339,9 +388,9 @@ mod tests {
     fn live_engine_transcribes_a_file() {
         let dir = std::path::PathBuf::from(std::env::var("LEDGE_MODELS").unwrap());
         let wav = sherpa_onnx::Wave::read(&std::env::var("LEDGE_WAV").unwrap()).unwrap();
-        for m in super::super::models::CATALOG.iter().filter(|m| m.installed(&dir)) {
+        for m in super::super::models::catalog().filter(|m| m.installed(&dir)) {
             let t0 = Instant::now();
-            let mut e = Engine::new(&m.config(&dir), "", &super::super::models::vad(&dir), &super::super::models::voice(&dir), &super::super::models::turns(&dir)).unwrap();
+            let mut e = Engine::new(m.recognizer(&dir, "").unwrap(), &super::super::models::vad(&dir), &super::super::models::voice(&dir), &super::super::models::turns(&dir)).unwrap();
             println!("== {} loaded in {:?}", m.name, t0.elapsed());
             let (t0, mut lives) = (Instant::now(), 0);
             // what the microphone hears: the same file is an echo, another one is me

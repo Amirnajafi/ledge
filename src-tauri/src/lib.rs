@@ -3,6 +3,7 @@ mod bluetooth;
 mod camera;
 mod clip;
 mod diag;
+mod dictate;
 mod display;
 mod dock;
 mod draw;
@@ -61,6 +62,8 @@ pub fn run() {
             audio::audio_set_mute,
             media::media_key,
             meet::meet_camera,
+            dictate::dictate,
+            dictate::dictate_configure,
             draw::draw_set,
             draw::draw_style,
             monitors::monitors_off,

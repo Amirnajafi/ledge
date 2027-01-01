@@ -8,8 +8,8 @@ import { icons } from "./icons";
 import { batteryLevel, camSizeButton, panelHtml, PEN_COLORS, SETTINGS_TABS, transferMeta, type PanelId, type SettingsTab } from "./panels";
 import { holdBit, padForRust, parsePad, setZone, type PadSettings, type PadZone } from "./trackpad-ui";
 import { parseToolbar, type ToolbarLayout, type ToolId } from "./toolbar";
-import { chosenModel, NO_TRANSCRIPT, paintLine, paintProgress, parseTranscribe, removeLine, stamp, timer, type Line, type ModelInfo, type TranscribeSettings, type TranscribeStatus } from "./transcribe";
-import { ACTIONS, accelerator, applyShortcuts, pauseShortcuts, type ActionId, type Shortcuts } from "./shortcuts";
+import { chosenModel, dictation, languageFor, NO_TRANSCRIPT, paintLine, paintProgress, parseTranscribe, removeLine, stamp, timer, type Line, type ModelInfo, type TranscribeSettings, type TranscribeStatus } from "./transcribe";
+import { ACTIONS, accelerator, applyShortcuts, heldKey, holdAccel, pauseShortcuts, type ActionId, type Shortcuts } from "./shortcuts";
 
 const AUDIO_POLL_MS = 2000;
 const NOTICE_MS = 5000;
@@ -339,7 +339,19 @@ const atEnd = (el: Element): boolean => el.scrollHeight - el.scrollTop - el.clie
 function setTranscribe(next: Partial<TranscribeSettings>): void {
   state.transcribe.settings = { ...state.transcribe.settings, ...next };
   save("transcribe", JSON.stringify(state.transcribe.settings));
+  void setupDictation();
   refreshPanelIf("settings");
+}
+
+/** Tells Rust the key and the model to dictate with, whenever either may have changed. */
+let dictationSent = "";
+async function setupDictation(): Promise<void> {
+  const accel = state.shortcuts.dictate;
+  const { model, language } = dictation(state.transcribe);
+  const now = JSON.stringify([accel, model?.id, language]);
+  if (now === dictationSent) return;
+  dictationSent = now;
+  await run(() => api.dictateConfigure(!!accel, heldKey(accel), model?.id ?? "", language));
 }
 
 function onTranscribeStatus(status: TranscribeStatus): void {
@@ -376,7 +388,7 @@ async function startTranscribe(): Promise<void> {
   const { settings } = state.transcribe;
   const model = chosenModel(state.transcribe);
   if (!model) return openSettingsTab("transcribe");
-  await api.transcribeStart(model.id, settings.language, settings.folder, stamp(new Date()));
+  await api.transcribeStart(model.id, languageFor(model, settings.language), settings.folder, stamp(new Date()));
 }
 
 async function pickTranscribeFolder(): Promise<void> {
@@ -389,7 +401,17 @@ async function loadTranscribe(): Promise<void> {
   const s = await api.transcribe();
   Object.assign(state.transcribe, { lines: s.lines, models: s.models, defaultFolder: s.default_folder });
   onTranscribeStatus(s.status);
+  void setupDictation();
   refreshPanelIf("settings");
+}
+
+/** `choice`: "<model id>:<language>", the language that was picked from the list. */
+function addTiny(choice: string): void {
+  const [id, base] = choice.split(":");
+  const code = state.transcribe.models.find((m) => m.id === id)?.languages.find((c) => c.split("-")[0] === base) ?? "";
+  // dictation is what it's best at; transcripts keep their model unless this is the only one
+  setTranscribe({ dictModel: id, dictLanguage: code, ...(chosenModel(state.transcribe) ? {} : { model: id, language: code }) });
+  void run(() => api.transcribeModel(id, "download"));
 }
 
 function runTranscribe(action: string): void {
@@ -453,7 +475,8 @@ function runShortcut(id: ActionId): void {
 }
 
 async function registerShortcuts(): Promise<void> {
-  const failed = await applyShortcuts(state.shortcuts, runShortcut);
+  const failed = await applyShortcuts(state.shortcuts, runShortcut, (down) => void run(() => api.dictate(down)));
+  void setupDictation();
   const names = ACTIONS.filter((a) => failed.includes(a.id)).map((a) => `${a.group}: ${a.label}`);
   if (names.length) notice(`Shortcut already used by another app: ${names.join(", ")}`);
 }
@@ -483,6 +506,16 @@ function onRecordKey(e: KeyboardEvent): void {
   state.shortcuts = next;
   state.recording = null;
   save("shortcuts", JSON.stringify(next));
+  refreshPanelIf("settings");
+  void registerShortcuts();
+}
+
+/** One key held on its own, picked instead of recorded. Picking it again removes it. */
+function setHoldKey(key: string): void {
+  const accel = holdAccel(key);
+  state.shortcuts = { ...state.shortcuts, dictate: state.shortcuts.dictate === accel ? undefined : accel };
+  state.recording = null;
+  save("shortcuts", JSON.stringify(state.shortcuts));
   refreshPanelIf("settings");
   void registerShortcuts();
 }
@@ -729,16 +762,20 @@ panel.addEventListener("input", (e) => {
 panel.addEventListener("change", (e) => {
   const el = e.target as HTMLInputElement;
   if (el.matches("[data-language]")) setTranscribe({ language: el.value });
+  else if (el.matches("[data-dict-model]")) setTranscribe({ dictModel: el.value, dictLanguage: "" });
+  else if (el.matches("[data-dict-language]")) setTranscribe({ dictLanguage: el.value });
+  else if (el.matches("[data-tiny]") && el.value) addTiny(el.value);
   else if (el.matches("[data-pen-width]")) void run(() => setPen({ ...state.pen, width: Number(el.value) }));
   else if (el.matches("[data-pen-custom]") && /^#[0-9a-f]{6}$/i.test(el.value)) void run(() => setPen({ ...state.pen, color: el.value }));
 });
 
 panel.addEventListener("click", (e) => {
-  const t = (e.target as HTMLElement).closest<HTMLElement>("[data-transcribe],[data-model],[data-pen-color],[data-pen-hl],[data-toolbar],[data-tab],[data-zone],[data-pad-hold],[data-pad-value],[data-mouse],[data-shortcut],[data-star],[data-device],[data-action],[data-edge],[data-media],[data-peer],[data-reveal],[data-perm]");
+  const t = (e.target as HTMLElement).closest<HTMLElement>("[data-transcribe],[data-model],[data-hold-key],[data-pen-color],[data-pen-hl],[data-toolbar],[data-tab],[data-zone],[data-pad-hold],[data-pad-value],[data-mouse],[data-shortcut],[data-star],[data-device],[data-action],[data-edge],[data-media],[data-peer],[data-reveal],[data-perm]");
   if (!t) return;
   const kind: AudioKind = state.panel === "mic" ? "input" : "output";
-  const { device, action, edge, media, peer, reveal, perm, star, shortcut, mouse, tab, zone, padValue, penColor, toolbar, transcribe, model, modelDo } = t.dataset;
+  const { device, action, edge, media, peer, reveal, perm, star, shortcut, mouse, tab, zone, padValue, penColor, toolbar, transcribe, model, modelDo, holdKey } = t.dataset;
   if (transcribe) runTranscribe(transcribe);
+  else if (holdKey) setHoldKey(holdKey);
   else if (model && modelDo === "use") setTranscribe({ model });
   else if (model) void run(() => api.transcribeModel(model, modelDo as "download" | "cancel" | "delete"));
   else if (toolbar) toggleTool(toolbar as ToolId);
@@ -914,6 +951,7 @@ void listen<number>("transcribe-remove", ({ payload }) => onRemovedLine(payload)
 void listen<ModelInfo[]>("transcribe-models", ({ payload }) => {
   const before = state.transcribe.models;
   state.transcribe.models = payload;
+  void setupDictation();
   if (paintProgress(panel, before, payload)) return;
   if (state.tab === "transcribe") refreshPanelIf("settings");
   refreshPanelIf("transcribe");

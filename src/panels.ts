@@ -290,7 +290,7 @@ function settingsPanel(d: PanelData): string {
     mouse: () => mouseSection(d.mouse, d.mice),
     trackpad: () => trackpadTab(d.trackpad, d.padZone, d.pads, d.padRecording, !!d.perms?.some((p) => p.id === "accessibility" && p.status === "denied")),
     draw: () => penTab(d.pen, d.drawing),
-    transcribe: () => transcribeTab(d.transcribe),
+    transcribe: () => transcribeTab(d.transcribe, d.shortcuts, d.recording),
     permissions: () => permissionsList(d.perms),
     about: () => aboutTab(d.sync, d.updateMsg),
   };

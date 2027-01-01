@@ -101,6 +101,12 @@ mod imp {
         .as_ref()
     }
 
+    /// The screen at a point, in the coordinates of `bounds`.
+    pub fn at(x: f64, y: f64) -> Option<u32> {
+        let (mut id, mut n) = (0u32, 0u32);
+        (unsafe { CGGetDisplaysWithPoint(Point { x, y }, 1, &mut id, &mut n) } == 0 && n > 0).then_some(id)
+    }
+
     /// The screen under the pointer (falls back to the main screen).
     pub fn active() -> u32 {
         unsafe {
@@ -108,8 +114,7 @@ mod imp {
             if !e.is_null() {
                 let p = CGEventGetLocation(e);
                 CFRelease(e);
-                let (mut id, mut n) = (0u32, 0u32);
-                if CGGetDisplaysWithPoint(p, 1, &mut id, &mut n) == 0 && n > 0 {
+                if let Some(id) = at(p.x, p.y) {
                     return id;
                 }
             }
@@ -156,7 +161,7 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{active, bounds, brightness, set_brightness, set_warmth, warmth};
+pub use imp::{active, at, bounds, brightness, set_brightness, set_warmth, warmth};
 
 #[cfg(test)]
 mod tests {

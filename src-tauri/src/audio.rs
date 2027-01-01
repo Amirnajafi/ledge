@@ -49,6 +49,11 @@ pub fn audio_set_mute(kind: Kind, muted: bool) -> Result<bool, String> {
     imp::set_mute(kind, muted)
 }
 
+/// Muted here or by another app: nobody can hear the microphone.
+pub fn mic_muted() -> bool {
+    imp::side(Kind::Input).is_ok_and(|s| s.muted)
+}
+
 /// Default output's volume 0…1 (muted reads as 0; None when it has no volume control).
 pub fn output_level() -> Option<f32> {
     imp::output_level()

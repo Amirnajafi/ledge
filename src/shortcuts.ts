@@ -11,6 +11,7 @@ export const ACTIONS = [
   { id: "speaker", group: "Speaker", label: "Mute / unmute" },
   { id: "speaker-on", group: "Speaker", label: "Unmute (on)" },
   { id: "speaker-off", group: "Speaker", label: "Mute (off)" },
+  { id: "dictate", group: "Dictation", label: "Hold to talk" },
   { id: "play", group: "Media", label: "Play / pause" },
   { id: "next", group: "Media", label: "Next track" },
   { id: "prev", group: "Media", label: "Previous track" },
@@ -23,6 +24,16 @@ export const ACTIONS = [
 
 export type ActionId = (typeof ACTIONS)[number]["id"];
 export type Shortcuts = Partial<Record<ActionId, string>>;
+
+/** Keys that can be held on their own to dictate (dictate/hold.rs watches them), stored as "hold:<name>". */
+const HOLD = "hold:";
+const isMac = navigator.userAgent.includes("Mac");
+export const HOLD_KEYS: [string, string][] = isMac
+  ? [["Fn", "Fn 🌐"], ["AltRight", "Right ⌥"], ["MetaRight", "Right ⌘"], ["ControlRight", "Right ⌃"]]
+  : [["ControlRight", "Right Ctrl"], ["AltRight", "Right Alt"]];
+export const holdAccel = (key: string): string => HOLD + key;
+/** The key's name if `accel` is one of them, else "". */
+export const heldKey = (accel: string | undefined): string => (accel?.startsWith(HOLD) ? accel.slice(HOLD.length) : "");
 
 const MODIFIERS: [keyof KeyboardEvent, string, string][] = [
   ["ctrlKey", "Control", "⌃"],
@@ -43,6 +54,8 @@ export function accelerator(e: KeyboardEvent): string | null {
 
 /** "Command+Shift+KeyM" → "⇧⌘M" */
 export function pretty(accel: string): string {
+  const held = heldKey(accel);
+  if (held) return HOLD_KEYS.find(([k]) => k === held)?.[1] ?? held;
   const parts = accel.split("+");
   const key = parts.pop() ?? "";
   const mods = MODIFIERS.filter(([, name]) => parts.includes(name)).map(([, , sym]) => sym).join("");
@@ -50,15 +63,19 @@ export function pretty(accel: string): string {
   return mods + name.trim();
 }
 
-/** Replace every registration with `map`. Returns the actions macOS refused (key combo taken by another app). */
-export async function applyShortcuts(map: Shortcuts, run: (id: ActionId) => void): Promise<ActionId[]> {
+/** Replace every registration with `map`. `dictate` hears the key go down and come back up. Returns the actions macOS refused (key combo taken by another app). */
+export async function applyShortcuts(map: Shortcuts, run: (id: ActionId) => void, dictate: (down: boolean) => void): Promise<ActionId[]> {
   await unregisterAll();
   const failed: ActionId[] = [];
   for (const { id } of ACTIONS) {
     const accel = map[id];
-    if (!accel) continue;
+    if (!accel || heldKey(accel)) continue;
     try {
-      await register(accel, (ev) => ev.state === "Pressed" && run(id));
+      await register(accel, (ev) => {
+        const down = ev.state === "Pressed";
+        if (id === "dictate") dictate(down);
+        else if (down) run(id);
+      });
     } catch (e) {
       console.error("[shortcuts] register failed", accel, e);
       failed.push(id);

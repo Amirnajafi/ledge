@@ -10,8 +10,8 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
-  // the drawing overlay and the level bar are their own pages/windows
-  build: { rollupOptions: { input: { main: "index.html", draw: "draw.html", hud: "hud.html" } } },
+  // the drawing overlay, the level bar and the dictation line are their own pages/windows
+  build: { rollupOptions: { input: { main: "index.html", draw: "draw.html", hud: "hud.html", dictate: "dictate.html" } } },
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,

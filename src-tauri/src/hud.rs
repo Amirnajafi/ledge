@@ -42,8 +42,16 @@ pub fn prepare(app: &AppHandle) {
     if app.get_webview_window(LABEL).is_some() {
         return;
     }
-    let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("hud.html".into()))
-        .title("Ledge Level")
+    if let Err(e) = window(app, LABEL, "hud.html", "Ledge Level", W, H) {
+        crate::diag::log(&format!("level bar: {e}"));
+    }
+}
+
+/// A see-through window over everything that takes neither clicks nor the keyboard; hidden at first, see
+/// `order`. Main thread only.
+pub fn window(app: &AppHandle, label: &str, page: &str, title: &str, width: f64, height: f64) -> Result<(), String> {
+    let w = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+        .title(title)
         .transparent(true)
         .decorations(false)
         .shadow(false)
@@ -51,17 +59,15 @@ pub fn prepare(app: &AppHandle) {
         .skip_taskbar(true)
         .focused(false)
         .visible(false)
-        .inner_size(W, H)
-        .build();
-    let ns = built.and_then(|w| w.set_ignore_cursor_events(true).and_then(|_| w.ns_window()));
-    match ns {
-        Ok(ns) => unsafe {
-            let ns = ns as *mut AnyObject;
-            let _: () = msg_send![ns, setLevel: LEVEL];
-            let _: () = msg_send![ns, setCollectionBehavior: BEHAVIOR];
-        },
-        Err(e) => crate::diag::log(&format!("level bar: {e}")),
+        .inner_size(width, height)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let ns = w.set_ignore_cursor_events(true).and_then(|_| w.ns_window()).map_err(|e| e.to_string())? as *mut AnyObject;
+    unsafe {
+        let _: () = msg_send![ns, setLevel: LEVEL];
+        let _: () = msg_send![ns, setCollectionBehavior: BEHAVIOR];
     }
+    Ok(())
 }
 
 /// Shows `level` (0…1) on the screen under the pointer. Any thread.
@@ -121,7 +127,7 @@ fn hide_when_due(app: &AppHandle) {
 }
 
 /// Tauri's own `show` would make the window key and take the keyboard from the app in front.
-fn order(w: &WebviewWindow, front: bool) {
+pub fn order(w: &WebviewWindow, front: bool) {
     let Ok(ns) = w.ns_window() else { return };
     let ns = ns as *mut AnyObject;
     unsafe {

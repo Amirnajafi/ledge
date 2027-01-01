@@ -2,10 +2,11 @@
 //! stored or sent anywhere. The transcript is written to a Markdown file as it grows, so quitting (or a
 //! crash) mid-meeting loses at most the sentence being spoken.
 
-mod capture;
-mod engine;
-mod models;
+pub mod capture;
+pub mod engine;
+pub mod models;
 mod speakers;
+mod tiny;
 
 use capture::{Capture, Chunk};
 use engine::{Engine, Line, Source, Update, RATE};
@@ -69,7 +70,7 @@ fn tell(app: &AppHandle) {
     let _ = app.emit("transcribe", status());
 }
 
-fn models_dir(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn models_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_local_data_dir().map(|d| d.join("models")).map_err(|e| e.to_string())
 }
 
@@ -104,7 +105,6 @@ pub fn transcribe_start(app: AppHandle, model: String, language: String, folder:
     let dir = models_dir(&app)?;
     let m = models::find(&model).filter(|m| m.installed(&dir)).ok_or("Download a model first: Settings → Transcribe")?;
     let to = self::folder(&app, &folder)?;
-    let language = if m.multilingual() { language.chars().filter(char::is_ascii_lowercase).take(3).collect() } else { String::new() };
     let title: String = title.chars().filter(|c| c.is_ascii_digit() || " -.".contains(*c)).take(32).collect();
     let started = with(|s| {
         let idle = s.status.phase == Phase::Idle;
@@ -170,7 +170,7 @@ pub fn transcribe_model(app: AppHandle, id: String, action: String) -> Result<()
     match action.as_str() {
         "download" => models::download(app.clone(), dir.clone(), &id)?,
         "cancel" => models::cancel(&id),
-        "delete" if busy() => return Err("End the transcription first".into()),
+        "delete" if busy() || crate::dictate::busy() => return Err("End the transcription first".into()),
         "delete" => models::delete(&dir, &id)?,
         _ => return Err("unknown action".into()),
     }
@@ -190,7 +190,7 @@ const SILENT_TAP: f64 = 15.0;
 const BLOCKED: &str = "No computer audio yet. If something is playing, allow Ledge under Screen & System Audio Recording (Settings → Privacy)";
 
 /// One source's capture, reopened when the device changes.
-struct Input {
+pub struct Input {
     source: Source,
     capture: Option<Capture>,
     key: String,
@@ -202,7 +202,7 @@ struct Input {
 }
 
 impl Input {
-    fn new(source: Source, tx: &Sender<Chunk>) -> (Self, Result<(), String>) {
+    pub fn new(source: Source, tx: &Sender<Chunk>) -> (Self, Result<(), String>) {
         let mut i = Input { source, capture: None, key: String::new(), tried: Instant::now(), resampler: None, heard: false, zeros: 0.0 };
         let r = i.open(tx);
         (i, r)
@@ -217,6 +217,16 @@ impl Input {
         Ok(())
     }
 
+    /// Stops listening. What was heard until now is still in the channel.
+    pub fn close(&mut self) {
+        self.capture = None;
+    }
+
+    /// Anything but perfect silence so far.
+    pub fn heard(&self) -> bool {
+        self.heard
+    }
+
     fn follow_device(&mut self, tx: &Sender<Chunk>) {
         if self.tried.elapsed() < RETRY {
             return;
@@ -228,7 +238,7 @@ impl Input {
         }
     }
 
-    fn to_16k(&mut self, c: &Chunk) -> Vec<f32> {
+    pub fn to_16k(&mut self, c: &Chunk) -> Vec<f32> {
         self.heard |= c.samples.iter().any(|s| *s != 0.0);
         self.zeros += c.samples.len() as f64 / c.rate as f64;
         if c.rate as usize == RATE {
@@ -243,7 +253,7 @@ impl Input {
 
 fn record(app: &AppHandle, m: &models::Model, language: &str, dir: &Path, to: &Path) -> Result<(), String> {
     let mic_allowed = crate::permissions::ask_microphone();
-    let mut engine = Engine::new(&m.config(dir), language, &models::vad(dir), &models::voice(dir), &models::turns(dir))?;
+    let mut engine = Engine::new(m.recognizer(dir, language)?, &models::vad(dir), &models::voice(dir), &models::turns(dir))?;
     if with(|s| s.stop) {
         return Ok(());
     }

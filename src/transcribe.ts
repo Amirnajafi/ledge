@@ -2,6 +2,7 @@
 // panels.ts, except that lines are painted in place: they change every second while someone talks.
 import { icons } from "./icons";
 import { bytes, esc } from "./panels";
+import { HOLD_KEYS, heldKey, pretty, type ActionId, type Shortcuts } from "./shortcuts";
 
 export interface Line { id: number; speaker: string; at: number; text: string; live: boolean }
 export interface TranscribeStatus {
@@ -18,14 +19,17 @@ export interface ModelInfo {
   about: string;
   bytes: number;
   multilingual: boolean;
+  /** The languages of a model that must be told which one is spoken, e.g. "uz-Latn"; else empty. */
+  languages: string[];
   installed: boolean;
   downloading: number | null;
   unpacking: boolean;
   error: string | null;
 }
 export interface TranscribeSnapshot { status: TranscribeStatus; lines: Line[]; models: ModelInfo[]; default_folder: string }
-/** Empty model = the first installed one; empty language = detect; empty folder = Documents. */
-export interface TranscribeSettings { model: string; language: string; folder: string }
+/** Empty model = the first installed one; empty language = detect, or the model's first; empty folder = Documents.
+ *  Dictation can use its own model; empty = the same one. */
+export interface TranscribeSettings { model: string; language: string; folder: string; dictModel: string; dictLanguage: string }
 export interface TranscribeData {
   status: TranscribeStatus;
   lines: Line[];
@@ -58,13 +62,51 @@ export function parseTranscribe(raw: string): TranscribeSettings {
     /* corrupt: defaults */
   }
   const text = (x: unknown) => (typeof x === "string" ? x : "");
-  return { model: text(v.model), language: LANGUAGES.some(([id]) => id === v.language) ? text(v.language) : "", folder: text(v.folder) };
+  return { model: text(v.model), language: text(v.language), folder: text(v.folder), dictModel: text(v.dictModel), dictLanguage: text(v.dictLanguage) };
 }
+
+// ---------- languages ----------
+
+const VARIANTS: Record<string, string> = {
+  Latn: "Latin", Cyrl: "Cyrillic", "Latin-Russian": "Latin, Russian words", Hans: "Simplified", Hant: "Traditional", Hira: "Hiragana", Kana: "Katakana",
+  Deva: "Devanagari", EG: "Egypt", IQ: "Iraq", MA: "Morocco", DZ: "Algeria", TN: "Tunisia", LY: "Libya", SD: "Sudan", YE: "Yemen", MR: "Mauritania",
+};
+const names = new Intl.DisplayNames(["en"], { type: "language", fallback: "code" });
+
+/** "uz-Latn" → "Uzbek (Latin)" */
+function languageName(code: string): string {
+  const [base, ...rest] = code.split("-");
+  const variant = rest.join("-");
+  return `${names.of(base) ?? base}${variant ? ` (${VARIANTS[variant] ?? variant})` : ""}`;
+}
+
+/** What can be picked for `m`; nothing when it always finds out by itself. */
+const languagesOf = (m: ModelInfo | undefined): [string, string][] =>
+  m?.multilingual ? LANGUAGES : (m?.languages ?? []).map((code) => [code, languageName(code)]);
+
+/** `wanted` if the model can take it, else its usual one. */
+export function languageFor(m: ModelInfo | undefined, wanted: string): string {
+  const all = languagesOf(m);
+  return (all.find(([id]) => id === wanted) ?? all[0])?.[0] ?? "";
+}
+
+const baseLanguages = (m: ModelInfo): string => [...new Set(m.languages.map((c) => languageName(c.split("-")[0])))].join(", ");
+
+/** TinyASR comes as many files that differ only in their languages. */
+const isTiny = (m: ModelInfo): boolean => m.languages.length > 0;
+const fullName = (m: ModelInfo): string => (isTiny(m) ? `${m.name} · ${baseLanguages(m)}` : m.name);
 
 export const chosenModel = (d: TranscribeData): ModelInfo | undefined => {
   const ready = d.models.filter((m) => m.installed);
   return ready.find((m) => m.id === d.settings.model) ?? ready[0];
 };
+
+/** The model for dictation and its language. */
+export function dictation(d: TranscribeData): { model: ModelInfo | undefined; language: string } {
+  const own = d.models.find((m) => m.installed && m.id === d.settings.dictModel);
+  const model = own ?? chosenModel(d);
+  return { model, language: languageFor(model, own ? d.settings.dictLanguage : d.settings.language) };
+}
 
 const two = (n: number): string => String(n).padStart(2, "0");
 
@@ -126,7 +168,7 @@ const fileName = (path: string): string => path.split(/[\\/]/).pop() ?? path;
 export function transcribePanel(d: TranscribeData): string {
   const { phase, warnings, error, file } = d.status;
   const model = chosenModel(d);
-  const head = `<h2>Transcribe <small>${esc(model?.name ?? "")}</small></h2>`;
+  const head = `<h2>Transcribe <small>${esc(model ? fullName(model) : "")}</small></h2>`;
   if (!model && phase === "idle") {
     const busy = d.models.some((m) => m.downloading !== null || m.unpacking);
     return `${head}<p class="hint">Turns a meeting into text, live: everything your computer plays, plus your own voice. It all happens on this computer.</p>
@@ -171,7 +213,7 @@ export function paintProgress(root: HTMLElement, before: ModelInfo[], now: Model
 function modelRow(m: ModelInfo, using: boolean): string {
   const act = (what: string, label: string) => `<button class="perm-action" data-model="${m.id}" data-model-do="${what}">${label}</button>`;
   const busy = m.downloading !== null || m.unpacking;
-  let meta = `${esc(m.about)} · ${bytes(m.bytes)}`;
+  let meta = `${esc(isTiny(m) ? baseLanguages(m) : m.about)} · ${bytes(m.bytes)}`;
   let actions = act("download", "Download");
   if (busy) {
     meta = progress(m)[0];
@@ -182,18 +224,55 @@ function modelRow(m: ModelInfo, using: boolean): string {
   }
   const bar = busy ? `<span class="track"><span class="fill" style="transform:${progress(m)[1]}"></span></span>` : "";
   const failed = m.error && !busy ? `<span class="meta failed">${esc(m.error)}</span>` : "";
-  return `<div class="model" data-model-row="${m.id}"><span class="xfer-body"><span class="name">${esc(m.name)} <small class="meta">${esc(m.maker)}</small></span>
+  return `<div class="model" data-model-row="${m.id}"><span class="xfer-body"><span class="name">${esc(m.name)} <small class="meta">${esc(busy && isTiny(m) ? baseLanguages(m) : m.maker)}</small></span>
     <span class="meta" data-model-meta>${meta}</span>${bar}${failed}</span>${actions}</div>`;
 }
 
-export function transcribeTab(d: TranscribeData): string {
+const options = (all: [string, string][], chosen: string): string =>
+  all.map(([id, name]) => `<option value="${esc(id)}"${id === chosen ? " selected" : ""}>${esc(name)}</option>`).join("");
+
+const pick = (label: string, attribute: string, all: [string, string][], chosen: string): string =>
+  `<label class="pick-row"><span>${label}</span><select ${attribute}>${options(all, chosen)}</select></label>`;
+
+/** Hold to talk: the key, and the model that listens. */
+function dictationSection(d: TranscribeData, keys: Shortcuts, recording: ActionId | null): string {
+  const accel = keys.dictate;
+  const rec = recording === "dictate";
+  const held = heldKey(accel);
+  const chips = HOLD_KEYS.map(([k, label]) => `<button class="chip" data-hold-key="${k}" aria-pressed="${held === k}">${label}</button>`).join("");
+  const ready = d.models.filter((m) => m.installed);
+  const { model, language } = dictation(d);
+  const own = ready.some((m) => m.id === d.settings.dictModel) ? d.settings.dictModel : "";
+  const choices: [string, string][] = [["", "Same as transcripts"], ...ready.map((m): [string, string] => [m.id, fullName(m)])];
+  const languages = own ? languagesOf(model) : [];
+  const fn = held === "Fn" ? `<p class="hint">If Fn also opens emoji or Apple's dictation: System Settings → Keyboard → “Press 🌐 key to” → Do Nothing.</p>` : "";
+  return `<h3>Hold to talk</h3>
+    <div class="list"><button class="row shortcut${rec ? " recording" : ""}" data-shortcut="dictate" aria-pressed="${rec}">
+      <span class="name">Key<small>${rec ? "Esc cancels · Delete removes it" : "Hold it, speak, let go"}</small></span>
+      <kbd class="${accel || rec ? "" : "empty"}">${esc(rec ? "Press keys…" : accel ? pretty(accel) : "Record")}</kbd></button></div>
+    <div class="chips"><span class="hint">or one key:</span>${chips}</div>${fn}
+    ${ready.length > 1 ? pick("Model", "data-dict-model", choices, own) : ""}
+    ${languages.length > 1 ? pick("Spoken language", "data-dict-language", languages, language) : ""}
+    <p class="hint">${ready.length ? "Types what you say where your cursor is. With no text field there, it's copied instead. If a key does nothing, another app may be using it." : "Download a model below first."}</p>`;
+}
+
+export function transcribeTab(d: TranscribeData, keys: Shortcuts, recording: ActionId | null): string {
   const using = chosenModel(d);
-  const options = LANGUAGES.map(([id, name]) => `<option value="${id}"${id === d.settings.language ? " selected" : ""}>${name}</option>`).join("");
-  const language = using?.multilingual ? `<h3>Language</h3><label class="pick-row"><span>Spoken language</span><select data-language>${options}</select></label>` : "";
-  return `<h3>Save transcripts in</h3>
-    <div class="list" style="flex:none"><button class="row" data-transcribe="folder"><span class="ico-sm">${icons.folder}</span>
-      <span class="xfer-body"><span class="name" title="${esc(d.settings.folder || d.defaultFolder)}">${esc(d.settings.folder || d.defaultFolder)}</span></span><span class="perm-action">Choose…</span></button></div>
-    ${language}
-    <h3>Models</h3><div class="list models">${d.models.map((m) => modelRow(m, m.id === using?.id)).join("")}</div>
+  const languages = languagesOf(using);
+  const shown = (m: ModelInfo) => !isTiny(m) || m.installed || m.downloading !== null || m.unpacking || m.error;
+  const tiny = d.models.filter((m) => !shown(m));
+  const more = tiny
+    .flatMap((m) => [...new Set(m.languages.map((c) => c.split("-")[0]))].map((base): [string, string] => [`${m.id}:${base}`, languageName(base)]))
+    .sort((a, b) => a[1].localeCompare(b[1]));
+  const folder = esc(d.settings.folder || d.defaultFolder);
+  return `${dictationSection(d, keys, recording)}
+    <h3>Transcripts</h3>
+    <div class="list"><button class="row" data-transcribe="folder"><span class="ico-sm">${icons.folder}</span>
+      <span class="xfer-body"><span class="name" title="${folder}">${folder}</span></span><span class="perm-action">Choose…</span></button></div>
+    ${languages.length > 1 ? pick("Spoken language", "data-language", languages, languageFor(using, d.settings.language)) : ""}
+    <h3>Models</h3><div class="list models">${d.models.filter(shown).map((m) => modelRow(m, m.id === using?.id)).join("")}
+      ${more.length ? `<div class="model"><span class="xfer-body"><span class="name">TinyASR <small class="meta">Telegram</small></span>
+        <span class="meta">Very small (about 35 MB) and instant. Pick your language</span></span>
+        <select data-tiny aria-label="Download TinyASR for a language"><option value="">Add…</option>${options(more, "")}</select></div>` : ""}</div>
     <p class="hint">Models run on this computer. No sound or text leaves it.</p>`;
 }

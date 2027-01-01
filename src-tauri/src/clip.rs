@@ -3,8 +3,11 @@
 #[cfg(target_os = "macos")]
 mod imp {
     use objc2::rc::autoreleasepool;
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-    use objc2_foundation::NSString;
+    use objc2::rc::Retained;
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
+    use objc2_foundation::{NSArray, NSData, NSString};
+    use std::sync::atomic::{AtomicIsize, Ordering};
 
     /// Types password managers set so clipboard tools skip the item (nspasteboard.org).
     const SKIP_TYPES: [&str; 3] = [
@@ -40,6 +43,62 @@ mod imp {
             pb.changeCount()
         })
     }
+
+    /// Text that only passes through on its way to a paste: clipboard tools, and Ledge's own sync, skip it.
+    pub fn write_passing(text: &str) -> isize {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+            for t in &SKIP_TYPES[1..] {
+                pb.setData_forType(Some(&NSData::new()), &NSString::from_str(t));
+            }
+            pb.changeCount()
+        })
+    }
+
+    /// Everything on the clipboard, pictures and files included: per item, its types with their data.
+    pub type Saved = Vec<Vec<(String, Vec<u8>)>>;
+
+    pub fn save() -> Saved {
+        autoreleasepool(|_| {
+            let items = NSPasteboard::generalPasteboard().pasteboardItems();
+            let contents = |i: Retained<NSPasteboardItem>| i.types().iter().filter_map(|t| Some((t.to_string(), i.dataForType(&t)?.to_vec()))).collect();
+            items.map(|a| a.iter().map(contents).collect()).unwrap_or_default()
+        })
+    }
+
+    static RESTORED: AtomicIsize = AtomicIsize::new(-1);
+
+    /// Puts `saved` back, unless something else was copied after change `ours`.
+    pub fn restore(saved: &Saved, ours: isize) {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            if pb.changeCount() != ours {
+                return;
+            }
+            let count = pb.clearContents();
+            RESTORED.store(count, Ordering::SeqCst); // before the contents, so the watcher can't miss it
+            let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = saved
+                .iter()
+                .map(|types| {
+                    let item = NSPasteboardItem::new();
+                    for (t, data) in types {
+                        item.setData_forType(&NSData::with_bytes(data), &NSString::from_str(t));
+                    }
+                    ProtocolObject::from_retained(item)
+                })
+                .collect();
+            if !items.is_empty() {
+                pb.writeObjects(&NSArray::from_retained_slice(&items));
+            }
+        })
+    }
+
+    /// Change `count` was old contents coming back, not something the user copied.
+    pub fn is_restored(count: isize) -> bool {
+        count == RESTORED.load(Ordering::SeqCst)
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -54,6 +113,37 @@ mod imp {
     pub fn write_text(_text: &str) -> isize {
         0
     }
+    pub fn is_restored(_count: isize) -> bool {
+        false
+    }
 }
 
-pub use imp::{change_count, read_text, write_text};
+pub use imp::{change_count, is_restored, read_text, write_text};
+#[cfg(target_os = "macos")]
+pub use imp::{restore, save, write_passing};
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// Uses the real clipboard and leaves it as it was: `cargo test live_clipboard -- --ignored`
+    #[test]
+    #[ignore]
+    fn live_clipboard_comes_back_after_a_paste() {
+        let mine = save();
+        write_text("before");
+        let old = save();
+        let ours = write_passing("dictated");
+        assert_eq!(read_text(), None, "sync must not see it");
+        restore(&old, ours);
+        assert!(is_restored(change_count()));
+        assert_eq!(read_text().as_deref(), Some("before"));
+        // something copied in between wins
+        let ours = write_passing("dictated");
+        let newer = write_text("copied since");
+        restore(&old, ours);
+        assert_eq!(read_text().as_deref(), Some("copied since"));
+        restore(&mine, newer);
+        assert_eq!(save(), mine);
+    }
+}

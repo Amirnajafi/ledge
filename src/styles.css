@@ -461,4 +461,7 @@ button.row:disabled:hover { background: none; }
 .list.models { max-height: none; flex: none; }
 .pick-row { display: flex; align-items: center; gap: 10px; padding: 8px 11px; border-radius: 12px; background: var(--well); }
 .pick-row span { flex: 1; }
-.pick-row select { font: inherit; color: inherit; background: var(--hover); border: 0; border-radius: 8px; padding: 4px 8px; }
+.chips .hint { align-self: center; }
+.pick-row select, .model select { max-width: 190px; }
+.model select { width: 76px; }
+.pick-row select, .model select { font: inherit; color: inherit; background: var(--hover); border: 0; border-radius: 8px; padding: 4px 8px; }

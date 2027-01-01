@@ -69,6 +69,10 @@ export const api = {
   transcribeSave: (folder: string): Promise<void> => invoke("transcribe_save", { folder }),
   transcribeReveal: (): Promise<void> => invoke("transcribe_reveal"),
   transcribeModel: (id: string, action: "download" | "cancel" | "delete"): Promise<void> => invoke("transcribe_model", { id, action }),
+  /** `hold`: a modifier key held on its own, watched by Rust; otherwise the shortcut reports through `dictate`. */
+  dictateConfigure: (on: boolean, hold: string, model: string, language: string): Promise<void> =>
+    invoke("dictate_configure", { on, hold, model, language }),
+  dictate: (down: boolean): Promise<void> => invoke("dictate", { down }),
   quit: (): Promise<void> => invoke("quit"),
 };
 

@@ -301,9 +301,9 @@ mod imp {
     pub fn list(app: &AppHandle) -> Vec<Permission> {
         vec![
             Permission { id: "camera", name: "Camera", why: "Live preview in the camera panel", status: camera_status() },
-            Permission { id: "microphone", name: "Microphone", why: "Your side of a transcript", status: media_status(AUDIO) },
+            Permission { id: "microphone", name: "Microphone", why: "Dictation, and your side of a transcript", status: media_status(AUDIO) },
             Permission { id: "system-audio", name: "System audio recording", why: "The other side of a transcript", status: system_audio_status() },
-            Permission { id: "accessibility", name: "Accessibility", why: "Media keys and trackpad gestures", status: accessibility_status() },
+            Permission { id: "accessibility", name: "Accessibility", why: "Dictation, media keys and trackpad gestures", status: accessibility_status() },
             Permission { id: "downloads", name: "Downloads folder", why: "Save files sent from your devices", status: downloads(app) },
             Permission { id: "automation", name: "Control Chrome", why: "Camera on/off in Google Meet", status: automation_status(false) },
         ]
@@ -337,7 +337,7 @@ mod imp {
         // shortcut: Windows only gates the camera; status isn't readable without WinRT, so it shows "unknown"
         vec![
             Permission { id: "camera", name: "Camera", why: "Live preview in the camera panel", status: "unknown" },
-            Permission { id: "microphone", name: "Microphone", why: "Your side of a transcript", status: "unknown" },
+            Permission { id: "microphone", name: "Microphone", why: "Dictation, and your side of a transcript", status: "unknown" },
         ]
     }
 }

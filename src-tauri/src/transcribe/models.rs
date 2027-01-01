@@ -3,7 +3,7 @@
 //! checksum pinned here.
 
 use super::engine::Recognizer;
-use super::tiny::PACKS;
+use super::tiny::{Tiny, PACKS};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sherpa_onnx::{OfflineModelConfig, OfflineRecognizerConfig, OfflineTransducerModelConfig, OfflineWhisperModelConfig};
@@ -23,6 +23,8 @@ pub enum Kind {
     /// File name prefix inside the archive.
     Whisper(&'static str),
     Tiny,
+    /// Not for speech: a language model that cleans up dictated text (`dictate/tidy.rs`).
+    Writer,
 }
 
 pub struct Model {
@@ -96,7 +98,33 @@ const LARGE: [Model; 5] = [
     },
 ];
 
-/// Needed with every model: finds speech, and tells voices apart. (release path, sha256)
+const WRITER: Model = Model {
+    id: "tidy",
+    name: "Gemma 4 E2B",
+    maker: "Google",
+    about: "Cleans up dictated text",
+    kind: Kind::Writer,
+    archive: "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+    sha256: "e531007218dfab990486a5de7676a6932d6ea8dea233d1f698d7c21cf8a16889",
+    bytes: 2_620_370_976,
+    languages: &[],
+};
+const WRITER_BASE: &str = "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/66a399f68ddd113b06dff02fca9523e55465d11d/";
+/// The program that runs it, llama.cpp. (release file, sha256)
+const RUNTIME_BASE: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13880/";
+const RUNTIME: (&str, &str) = if cfg!(windows) {
+    ("llama-b13880-bin-win-vulkan-x64.zip", "7cdfd16bd222b31295d97ef27154d55a0604b097fa6231e773dd00152900b95a")
+} else {
+    ("llama-b13880-bin-macos-arm64.tar.gz", "9f245b4069528caf10d583ab8a99d784d5419fbae10915ec8f6af888b120d782")
+};
+const SERVER: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+/// The clean-up model and the program to run it with, once downloaded.
+pub fn writer(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    WRITER.installed(dir).then(|| (dir.join(WRITER.id).join("model.gguf"), dir.join(WRITER.id).join(SERVER)))
+}
+
+/// Needed with every speech model: finds speech, and tells voices apart. (release path, sha256)
 const VAD: (&str, &str) = ("asr-models/silero_vad.onnx", "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6");
 const VOICE: (&str, &str) = (
     "speaker-recongition-models/nemo_en_titanet_small.onnx", // the release tag really is spelled this way
@@ -105,6 +133,13 @@ const VOICE: (&str, &str) = (
 
 /// TinyASR needs a newer one. (file name, sha256)
 const TINY_VAD: (&str, &str) = ("silero_vad.onnx.gz", "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13");
+
+/// Tells which language is spoken. (file name, sha256)
+const TINY_DETECTOR: (&str, &str) = ("tinylid.bin.gz", "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876");
+
+fn detector(dir: &Path) -> PathBuf {
+    dir.join("tinylid.bin")
+}
 
 pub fn vad(dir: &Path) -> PathBuf {
     dir.join("silero_vad.onnx")
@@ -122,12 +157,85 @@ pub fn turns(dir: &Path) -> PathBuf {
 }
 
 pub fn catalog() -> impl Iterator<Item = &'static Model> {
-    static ALL: ([Model; 5], [Model; PACKS.len()]) = (LARGE, PACKS);
-    ALL.0.iter().chain(ALL.1.iter())
+    static ALL: ([Model; 5], [Model; PACKS.len()], [Model; 1]) = (LARGE, PACKS, [WRITER]);
+    ALL.0.iter().chain(ALL.1.iter()).chain(ALL.2.iter())
 }
 
 pub fn find(id: &str) -> Option<&'static Model> {
     catalog().find(|m| m.id == id)
+}
+
+/// All the TinyASR files together, as one model that knows the languages of each.
+const TINY: &str = "tiny";
+
+/// A speech model as chosen in Settings: what to load, and for which languages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub name: &'static str,
+    /// (model, language)
+    parts: Vec<(&'static str, String)>,
+    /// With several languages to choose from, whether the file to tell them apart is there.
+    detector: bool,
+}
+
+/// `language` is a list ("en,fa") for `TINY`. None when there is nothing downloaded that fits.
+pub fn pick(dir: &Path, id: &str, language: &str) -> Option<Pick> {
+    if id != TINY {
+        let m = find(id).filter(|m| !matches!(m.kind, Kind::Writer) && m.installed(dir))?;
+        return Some(Pick { name: m.name, parts: vec![(m.id, m.language(language))], detector: false });
+    }
+    let pack = |code: &str| PACKS.iter().find(|m| m.languages.contains(&code) && m.installed(dir));
+    let parts: Vec<_> = language.split(',').filter_map(|code| Some((pack(code)?.id, code.to_string()))).collect();
+    let detector = parts.len() > 1 && detector(dir).is_file();
+    (!parts.is_empty()).then_some(Pick { name: PACKS[0].name, parts, detector })
+}
+
+impl Pick {
+    /// For the log.
+    pub fn label(&self) -> String {
+        self.parts.iter().map(|(id, language)| format!("{id} {language}")).collect::<Vec<_>>().join(", ")
+    }
+
+    pub fn needs_detector(&self) -> bool {
+        self.parts.len() > 1 && !self.detector
+    }
+
+    /// After `get_detector`.
+    pub fn again(self, dir: &Path) -> Self {
+        Self { detector: self.parts.len() > 1 && detector(dir).is_file(), ..self }
+    }
+
+    pub fn open(&self, dir: &Path) -> Result<Recognizer, String> {
+        let first = find(self.parts[0].0).ok_or("unknown model")?;
+        if !matches!(first.kind, Kind::Tiny) {
+            return first.recognizer(dir, &self.parts[0].1);
+        }
+        let mut ids: Vec<&str> = vec![];
+        let mut languages = vec![];
+        for (id, language) in &self.parts {
+            let i = ids.iter().position(|x| x == id).unwrap_or_else(|| {
+                ids.push(id);
+                ids.len() - 1
+            });
+            languages.push((language.clone(), i));
+        }
+        let packs = ids.iter().map(|id| load_tiny(&dir.join(id))).collect::<Result<_, _>>()?;
+        let ear = self.detector.then(|| -> Result<_, String> {
+            let mut d = tinyasr::lid::Model::from_file(detector(dir))?;
+            d.set_vad(&fs::read(dir.join(ids[0]).join("vad.onnx")).map_err(|e| e.to_string())?)?;
+            d.set_threads(threads().min(4) as usize);
+            Ok(d)
+        });
+        Ok(Recognizer::Tiny(Tiny::new(packs, languages, ear.transpose()?)))
+    }
+}
+
+const BROKEN: &str = "The model didn't load. Delete it and download it again";
+
+fn load_tiny(home: &Path) -> Result<tinyasr::Models, String> {
+    let mut m = tinyasr::Models::load_file(home.join("model.tzf"), home.join("vad.onnx")).map_err(|e| format!("{BROKEN} ({e})"))?;
+    m.set_threads(threads().min(4) as usize);
+    Ok(m)
 }
 
 impl Model {
@@ -136,6 +244,7 @@ impl Model {
             Kind::Parakeet => ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"].map(String::from).to_vec(),
             Kind::Whisper(p) => vec![format!("{p}-encoder.int8.onnx"), format!("{p}-decoder.int8.onnx"), format!("{p}-tokens.txt")],
             Kind::Tiny => ["model.tzf", "vad.onnx"].map(String::from).to_vec(),
+            Kind::Writer => ["model.gguf", SERVER].map(String::from).to_vec(),
         }
     }
 
@@ -146,20 +255,13 @@ impl Model {
     /// What to tell the model about the language: one it knows, or nothing if it finds out by itself.
     pub fn language(&self, wanted: &str) -> String {
         match self.kind {
-            Kind::Parakeet => String::new(),
+            Kind::Parakeet | Kind::Writer => String::new(),
             Kind::Whisper(_) => wanted.chars().filter(char::is_ascii_lowercase).take(3).collect(),
             Kind::Tiny => self.languages.iter().find(|l| **l == wanted).unwrap_or(&self.languages[0]).to_string(),
         }
     }
 
-    pub fn recognizer(&self, dir: &Path, language: &str) -> Result<Recognizer, String> {
-        const BROKEN: &str = "The model didn't load. Delete it and download it again";
-        if let Kind::Tiny = self.kind {
-            let home = dir.join(self.id);
-            let mut m = tinyasr::Models::load_file(home.join("model.tzf"), home.join("vad.onnx")).map_err(|e| format!("{BROKEN} ({e})"))?;
-            m.set_threads(threads().min(4) as usize);
-            return Ok(Recognizer::Tiny(m, self.language(language)));
-        }
+    fn recognizer(&self, dir: &Path, language: &str) -> Result<Recognizer, String> {
         let r = sherpa_onnx::OfflineRecognizer::create(&self.config(dir)).ok_or(BROKEN)?;
         Ok(Recognizer::Large(r, self.language(language)))
     }
@@ -167,7 +269,8 @@ impl Model {
     /// Only complete, checked downloads end up under the model's own name.
     pub fn installed(&self, dir: &Path) -> bool {
         let home = dir.join(self.id);
-        self.files().iter().all(|f| home.join(f).is_file()) && [vad(dir), voice(dir), turns(dir)].iter().all(|f| f.is_file())
+        let alone = matches!(self.kind, Kind::Writer);
+        self.files().iter().all(|f| home.join(f).is_file()) && (alone || [vad(dir), voice(dir), turns(dir)].iter().all(|f| f.is_file()))
     }
 
     fn config(&self, dir: &Path) -> OfflineRecognizerConfig {
@@ -181,7 +284,7 @@ impl Model {
             Kind::Whisper(_) => {
                 m.whisper = OfflineWhisperModelConfig { encoder: f[0].clone(), decoder: f[1].clone(), task: Some("transcribe".into()), ..Default::default() };
             }
-            Kind::Tiny => {} // not one of sherpa's: see `recognizer`
+            Kind::Tiny | Kind::Writer => {} // not sherpa's
         }
         OfflineRecognizerConfig { model_config: m, ..Default::default() }
     }
@@ -288,6 +391,9 @@ pub fn download(app: AppHandle, dir: PathBuf, id: &str) -> Result<(), String> {
 fn install(m: &'static Model, dir: &Path, tell: &dyn Fn()) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let archive = dir.join(m.archive);
+    if let Kind::Writer = m.kind {
+        return install_writer(m, &archive, dir, tell);
+    }
     let tiny = matches!(m.kind, Kind::Tiny);
     let from = if tiny { format!("{TINY_BASE}{}", m.archive) } else { format!("{BASE}asr-models/{}", m.archive) };
     fetch(m.id, &from, m.sha256, &archive, tell)?;
@@ -307,6 +413,7 @@ fn install(m: &'static Model, dir: &Path, tell: &dyn Fn()) -> io::Result<()> {
     }
     drop(shared);
     if tiny {
+        fetch_detector(m.id, dir, tell)?;
         let vad = dir.join(format!("{}.vad.gz", m.id));
         fetch(m.id, &format!("{TINY_BASE}{}", TINY_VAD.0), TINY_VAD.1, &vad, tell)?;
         return unpack_tiny(&archive, &vad, &dir.join(m.id));
@@ -314,15 +421,78 @@ fn install(m: &'static Model, dir: &Path, tell: &dyn Fn()) -> io::Result<()> {
     unpack_into(m.id, &archive, &dir.join(m.id))
 }
 
+fn install_writer(m: &'static Model, model: &Path, dir: &Path, tell: &dyn Fn()) -> io::Result<()> {
+    if cfg!(windows) && !Path::new(r"C:\Windows\System32\vcruntime140_1.dll").is_file() {
+        return Err(io::Error::other("This needs Microsoft's Visual C++ runtime. Install it from aka.ms/vc14/vc_redist.x64.exe, then try again"));
+    }
+    let (home, program) = (dir.join(m.id), dir.join(RUNTIME.0));
+    fetch(m.id, &format!("{RUNTIME_BASE}{}", RUNTIME.0), RUNTIME.1, &program, tell)?;
+    fetch(m.id, &format!("{WRITER_BASE}{}", m.archive), m.sha256, model, tell)?;
+    job(m.id, |j| j.unpacking = true);
+    tell();
+    let stage = home.with_extension("unpacking");
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage)?;
+    // both systems come with a tar that reads this; the Mac archive has everything inside one folder
+    let mut tar = crate::update::quiet(if cfg!(windows) { r"C:\Windows\System32\tar.exe" } else { "/usr/bin/tar" });
+    tar.arg("-xf").arg(&program).arg("-C").arg(&stage);
+    if cfg!(not(windows)) {
+        tar.args(["--strip-components", "1"]);
+    }
+    let unpacked = tar.status().and_then(|s| if s.success() { Ok(()) } else { Err(io::Error::other("The download couldn't be unpacked")) });
+    let _ = fs::remove_file(&program);
+    let moved = unpacked.and_then(|()| fs::rename(model, stage.join("model.gguf"))).and_then(|()| {
+        let _ = fs::remove_dir_all(&home);
+        fs::rename(&stage, &home)
+    });
+    let _ = fs::remove_dir_all(&stage);
+    moved?;
+    crate::dictate::try_out(dir);
+    Ok(())
+}
+
+/// Gets the file that tells languages apart, for people who downloaded theirs before it was needed.
+pub fn get_detector(dir: &Path) {
+    const ID: &str = "tinylid";
+    {
+        let mut jobs = JOBS.lock().unwrap();
+        let jobs = jobs.get_or_insert_with(HashMap::new);
+        if jobs.contains_key(ID) {
+            return;
+        }
+        jobs.insert(ID, Job::default());
+    }
+    if let Err(e) = fetch_detector(ID, dir, &|| ()) {
+        crate::diag::log(&format!("transcribe: language detector download failed: {e}"));
+    }
+    drop(JOBS.lock().unwrap().as_mut().map(|j| j.remove(ID)));
+}
+
+fn fetch_detector(id: &'static str, dir: &Path, tell: &dyn Fn()) -> io::Result<()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    let to = detector(dir);
+    if to.is_file() {
+        return Ok(());
+    }
+    let (packed, part) = (dir.join(TINY_DETECTOR.0), dir.join("tinylid.unpacking"));
+    fetch(id, &format!("{TINY_BASE}{}", TINY_DETECTOR.0), TINY_DETECTOR.1, &packed, tell)?;
+    gunzip(&packed, &part)?;
+    let _ = fs::remove_file(&packed);
+    fs::rename(&part, &to)
+}
+
+fn gunzip(from: &Path, to: &Path) -> io::Result<()> {
+    let mut from = flate2::read::GzDecoder::new(BufReader::new(File::open(from)?));
+    io::copy(&mut from, &mut File::create(to)?).map(drop)
+}
+
 /// A TinyASR model is two gzipped files. Like `unpack_into`, `home` only ever holds a complete copy.
 fn unpack_tiny(model: &Path, vad: &Path, home: &Path) -> io::Result<()> {
     let stage = home.with_extension("unpacking");
     let _ = fs::remove_dir_all(&stage);
-    let gunzip = |from: &Path, name: &str| -> io::Result<()> {
-        let mut from = flate2::read::GzDecoder::new(BufReader::new(File::open(from)?));
-        io::copy(&mut from, &mut File::create(stage.join(name))?).map(drop)
-    };
-    let moved = fs::create_dir_all(&stage).and_then(|()| gunzip(model, "model.tzf")).and_then(|()| gunzip(vad, "vad.onnx")).and_then(|()| {
+    let unpacked = fs::create_dir_all(&stage).and_then(|()| gunzip(model, &stage.join("model.tzf"))).and_then(|()| gunzip(vad, &stage.join("vad.onnx")));
+    let moved = unpacked.and_then(|()| {
         let _ = fs::remove_dir_all(home);
         fs::rename(&stage, home)
     });
@@ -443,7 +613,11 @@ mod tests {
             assert_eq!(m.sha256.len(), 64, "{}", m.id);
             let tiny = matches!(m.kind, Kind::Tiny);
             assert_eq!(tiny, !m.languages.is_empty(), "{}", m.id);
-            let (least, ending) = if tiny { (20_000_000, ".tzf.gz") } else { (100_000_000, ".tar.bz2") };
+            let (least, ending) = match m.kind {
+                Kind::Tiny => (20_000_000, ".tzf.gz"),
+                Kind::Writer => (1_000_000_000, ".gguf"),
+                _ => (100_000_000, ".tar.bz2"),
+            };
             assert!(m.bytes > least && m.archive.ends_with(ending), "{}", m.id);
         }
     }
@@ -459,6 +633,27 @@ mod tests {
         assert_eq!(tell("parakeet-v3", "fa"), "");
     }
 
+    #[test]
+    fn tiny_languages_come_from_whatever_is_downloaded() {
+        let dir = std::env::temp_dir().join(format!("ledge-pick-{}", std::process::id()));
+        let put = |f: PathBuf| fs::create_dir_all(f.parent().unwrap()).and_then(|()| fs::write(f, "")).unwrap();
+        [vad(&dir), voice(&dir), turns(&dir)].into_iter().for_each(put);
+        for id in ["tiny-en-ru-uk", "tiny-fa"] {
+            ["model.tzf", "vad.onnx"].into_iter().for_each(|f| put(dir.join(id).join(f)));
+        }
+        let parts = |id, language| pick(&dir, id, language).map(|p| (p.label(), p.needs_detector()));
+        assert_eq!(parts("tiny", "en,fa"), Some(("tiny-en-ru-uk en, tiny-fa fa".into(), true)));
+        assert_eq!(parts("tiny", "fa,de"), Some(("tiny-fa fa".into(), false)), "no German here");
+        assert_eq!(parts("tiny", ""), None);
+        assert_eq!(parts("tiny-fa", ""), Some(("tiny-fa fa".into(), false)));
+        assert_eq!(parts("parakeet-v3", ""), None);
+        put(detector(&dir));
+        assert_eq!(parts("tiny", "en,fa").map(|p| p.1), Some(false));
+        ["model.gguf", SERVER].into_iter().for_each(|f| put(dir.join("tidy").join(f)));
+        assert!(writer(&dir).is_some() && parts("tidy", "").is_none(), "it can't hear");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Downloads one TinyASR model for real into `LEDGE_MODELS`, next to the shared files already there.
     #[test]
     #[ignore]
@@ -469,6 +664,7 @@ mod tests {
         install(m, &dir, &|| ()).unwrap();
         assert!(m.installed(&dir));
         assert!(!dir.join(m.archive).exists());
+        assert!(matches!(m.kind, Kind::Writer) || detector(&dir).is_file());
     }
 
     /// Unpacks archives already in `LEDGE_ARCHIVES` into `LEDGE_MODELS` the way a download would be.

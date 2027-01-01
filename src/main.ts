@@ -8,7 +8,7 @@ import { icons } from "./icons";
 import { batteryLevel, camSizeButton, panelHtml, PEN_COLORS, SETTINGS_TABS, transferMeta, type PanelId, type SettingsTab } from "./panels";
 import { holdBit, padForRust, parsePad, setZone, type PadSettings, type PadZone } from "./trackpad-ui";
 import { parseToolbar, type ToolbarLayout, type ToolId } from "./toolbar";
-import { chosenModel, dictation, languageFor, NO_TRANSCRIPT, paintLine, paintProgress, parseTranscribe, removeLine, stamp, timer, type Line, type ModelInfo, type TranscribeSettings, type TranscribeStatus } from "./transcribe";
+import { chosenModel, dictation, languageFor, NO_TRANSCRIPT, paintLine, paintProgress, parseTranscribe, removeLine, stamp, timer, toggleLanguage, upgradeTiny, withLanguage, type Line, type ModelInfo, type TranscribeSettings, type TranscribeStatus } from "./transcribe";
 import { ACTIONS, accelerator, applyShortcuts, heldKey, holdAccel, pauseShortcuts, type ActionId, type Shortcuts } from "./shortcuts";
 
 const AUDIO_POLL_MS = 2000;
@@ -348,10 +348,11 @@ let dictationSent = "";
 async function setupDictation(): Promise<void> {
   const accel = state.shortcuts.dictate;
   const { model, language } = dictation(state.transcribe);
-  const now = JSON.stringify([accel, model?.id, language]);
+  const { tidy } = state.transcribe.settings;
+  const now = JSON.stringify([accel, model?.id, language, tidy]);
   if (now === dictationSent) return;
   dictationSent = now;
-  await run(() => api.dictateConfigure(!!accel, heldKey(accel), model?.id ?? "", language));
+  await run(() => api.dictateConfigure(!!accel, heldKey(accel), model?.id ?? "", language, tidy));
 }
 
 function onTranscribeStatus(status: TranscribeStatus): void {
@@ -388,7 +389,7 @@ async function startTranscribe(): Promise<void> {
   const { settings } = state.transcribe;
   const model = chosenModel(state.transcribe);
   if (!model) return openSettingsTab("transcribe");
-  await api.transcribeStart(model.id, languageFor(model, settings.language), settings.folder, stamp(new Date()));
+  await api.transcribeStart(model.id, languageFor(state.transcribe, model, settings.language), settings.folder, stamp(new Date()));
 }
 
 async function pickTranscribeFolder(): Promise<void> {
@@ -397,9 +398,26 @@ async function pickTranscribeFolder(): Promise<void> {
   if (typeof picked === "string") setTranscribe({ folder: picked });
 }
 
+/** The list from Rust: speech models, and the one that cleans up text. */
+function setModels(all: ModelInfo[]): void {
+  state.transcribe.models = all.filter((m) => m.id !== "tidy");
+  state.transcribe.writer = all.find((m) => m.id === "tidy");
+}
+
+function setTidy(tidy: boolean): void {
+  const { writer } = state.transcribe;
+  setTranscribe({ tidy });
+  if (!writer || writer.installed) return;
+  const busy = writer.downloading !== null || writer.unpacking;
+  if (tidy !== busy) void run(() => api.transcribeModel("tidy", tidy ? "download" : "cancel"));
+}
+
 async function loadTranscribe(): Promise<void> {
   const s = await api.transcribe();
-  Object.assign(state.transcribe, { lines: s.lines, models: s.models, defaultFolder: s.default_folder });
+  Object.assign(state.transcribe, { lines: s.lines, defaultFolder: s.default_folder });
+  setModels(s.models);
+  upgradeTiny(state.transcribe);
+  save("transcribe", JSON.stringify(state.transcribe.settings));
   onTranscribeStatus(s.status);
   void setupDictation();
   refreshPanelIf("settings");
@@ -408,10 +426,19 @@ async function loadTranscribe(): Promise<void> {
 /** `choice`: "<model id>:<language>", the language that was picked from the list. */
 function addTiny(choice: string): void {
   const [id, base] = choice.split(":");
-  const code = state.transcribe.models.find((m) => m.id === id)?.languages.find((c) => c.split("-")[0] === base) ?? "";
-  // dictation is what it's best at; transcripts keep their model unless this is the only one
-  setTranscribe({ dictModel: id, dictLanguage: code, ...(chosenModel(state.transcribe) ? {} : { model: id, language: code }) });
+  const t = state.transcribe;
+  const code = t.models.find((m) => m.id === id)?.languages.find((c) => c.split("-")[0] === base) ?? "";
+  // it joins the languages already there. Dictation is what it's best at; transcripts keep their model unless this is the only one
+  const transcripts = !chosenModel(t) || chosenModel(t)?.id === "tiny" ? { model: "tiny", language: withLanguage(t, "language", code) } : {};
+  setTranscribe({ dictModel: "tiny", dictLanguage: withLanguage(t, "dictLanguage", code), ...transcripts });
   void run(() => api.transcribeModel(id, "download"));
+}
+
+/** Turns one of TinyASR's languages on or off. */
+function speakAlso(code: string, of: "language" | "dictLanguage"): void {
+  const t = state.transcribe;
+  const now = of === "language" ? languageFor(t, chosenModel(t), t.settings.language) : dictation(t).language;
+  setTranscribe({ [of]: toggleLanguage(now, code) });
 }
 
 function runTranscribe(action: string): void {
@@ -761,22 +788,26 @@ panel.addEventListener("input", (e) => {
 });
 panel.addEventListener("change", (e) => {
   const el = e.target as HTMLInputElement;
-  if (el.matches("[data-language]")) setTranscribe({ language: el.value });
+  if (el.matches("[data-language]")) setTranscribe({ [el.dataset.language as string]: el.value });
   else if (el.matches("[data-dict-model]")) setTranscribe({ dictModel: el.value, dictLanguage: "" });
-  else if (el.matches("[data-dict-language]")) setTranscribe({ dictLanguage: el.value });
   else if (el.matches("[data-tiny]") && el.value) addTiny(el.value);
   else if (el.matches("[data-pen-width]")) void run(() => setPen({ ...state.pen, width: Number(el.value) }));
   else if (el.matches("[data-pen-custom]") && /^#[0-9a-f]{6}$/i.test(el.value)) void run(() => setPen({ ...state.pen, color: el.value }));
 });
 
 panel.addEventListener("click", (e) => {
-  const t = (e.target as HTMLElement).closest<HTMLElement>("[data-transcribe],[data-model],[data-hold-key],[data-pen-color],[data-pen-hl],[data-toolbar],[data-tab],[data-zone],[data-pad-hold],[data-pad-value],[data-mouse],[data-shortcut],[data-star],[data-device],[data-action],[data-edge],[data-media],[data-peer],[data-reveal],[data-perm]");
+  const t = (e.target as HTMLElement).closest<HTMLElement>("[data-tidy],[data-speak],[data-transcribe],[data-model],[data-hold-key],[data-pen-color],[data-pen-hl],[data-toolbar],[data-tab],[data-zone],[data-pad-hold],[data-pad-value],[data-mouse],[data-shortcut],[data-star],[data-device],[data-action],[data-edge],[data-media],[data-peer],[data-reveal],[data-perm]");
   if (!t) return;
   const kind: AudioKind = state.panel === "mic" ? "input" : "output";
-  const { device, action, edge, media, peer, reveal, perm, star, shortcut, mouse, tab, zone, padValue, penColor, toolbar, transcribe, model, modelDo, holdKey } = t.dataset;
+  const { device, action, edge, media, peer, reveal, perm, star, shortcut, mouse, tab, zone, padValue, penColor, toolbar, transcribe, model, modelDo, holdKey, speak } = t.dataset;
   if (transcribe) runTranscribe(transcribe);
   else if (holdKey) setHoldKey(holdKey);
-  else if (model && modelDo === "use") setTranscribe({ model });
+  else if (speak) speakAlso(speak, t.dataset.speakOf as "language" | "dictLanguage");
+  else if (t.hasAttribute("data-tidy")) setTidy(!state.transcribe.settings.tidy);
+  else if (model === "tidy" && modelDo !== "download") {
+    setTranscribe({ tidy: false });
+    void run(() => api.transcribeModel(model, modelDo as "cancel" | "delete"));
+  } else if (model && modelDo === "use") setTranscribe(model.startsWith("tiny-") ? { model: "tiny", language: "" } : { model });
   else if (model) void run(() => api.transcribeModel(model, modelDo as "download" | "cancel" | "delete"));
   else if (toolbar) toggleTool(toolbar as ToolId);
   else if (penColor) void run(() => setPen({ ...state.pen, color: penColor }));
@@ -949,8 +980,8 @@ void listen<TranscribeStatus>("transcribe", ({ payload }) => onTranscribeStatus(
 void listen<Line>("transcribe-line", ({ payload }) => onLine(payload));
 void listen<number>("transcribe-remove", ({ payload }) => onRemovedLine(payload));
 void listen<ModelInfo[]>("transcribe-models", ({ payload }) => {
-  const before = state.transcribe.models;
-  state.transcribe.models = payload;
+  const before = [...state.transcribe.models, ...(state.transcribe.writer ? [state.transcribe.writer] : [])];
+  setModels(payload);
   void setupDictation();
   if (paintProgress(panel, before, payload)) return;
   if (state.tab === "transcribe") refreshPanelIf("settings");

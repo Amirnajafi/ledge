@@ -34,6 +34,8 @@ pub fn level(app: &AppHandle, level: f32) {
 
 /// Builds the window ahead of time, so it is there as soon as the key goes down.
 pub fn prepare(app: &AppHandle) -> Result<(), String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(()); // the UI can ask twice at once while it starts
+    let _one = ONE.lock().unwrap();
     if app.get_webview_window(LABEL).is_some() {
         return Ok(());
     }

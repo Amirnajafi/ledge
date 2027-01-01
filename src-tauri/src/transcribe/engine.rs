@@ -3,6 +3,7 @@
 //! heard so far is transcribed again and again, so text shows up live.
 
 use super::speakers::Speakers;
+use super::tiny::Tiny;
 use serde::Serialize;
 use sherpa_onnx::{
     FastClusteringConfig, OfflineRecognizer, OfflineSpeakerDiarization, OfflineSpeakerDiarizationConfig,
@@ -53,10 +54,11 @@ pub enum Update {
     Remove(u64),
 }
 
-/// Speech → text for one stretch of sound. The string is the language, where the model needs telling.
+/// Speech → text for one stretch of sound.
 pub enum Recognizer {
+    /// The string is the language, where the model needs telling.
     Large(OfflineRecognizer, String),
-    Tiny(tinyasr::Models, String),
+    Tiny(Tiny),
 }
 
 impl Recognizer {
@@ -71,12 +73,7 @@ impl Recognizer {
                 r.decode(&stream);
                 clean(&stream.get_result().map(|r| r.text).unwrap_or_default())
             }
-            Recognizer::Tiny(m, language) => {
-                let Ok(mut t) = tinyasr::Transcription::new(m, language, tinyasr::DEFAULT_BEAM) else { return String::new() };
-                t.push(samples);
-                t.finish();
-                clean(&joined(&t.by_ref().flatten().collect::<Vec<_>>()))
-            }
+            Recognizer::Tiny(t) => clean(&t.text(samples)),
         }
     }
 }
@@ -388,9 +385,9 @@ mod tests {
     fn live_engine_transcribes_a_file() {
         let dir = std::path::PathBuf::from(std::env::var("LEDGE_MODELS").unwrap());
         let wav = sherpa_onnx::Wave::read(&std::env::var("LEDGE_WAV").unwrap()).unwrap();
-        for m in super::super::models::catalog().filter(|m| m.installed(&dir)) {
+        for m in super::super::models::catalog().filter(|m| m.id != "tidy" && m.installed(&dir)) {
             let t0 = Instant::now();
-            let mut e = Engine::new(m.recognizer(&dir, "").unwrap(), &super::super::models::vad(&dir), &super::super::models::voice(&dir), &super::super::models::turns(&dir)).unwrap();
+            let mut e = Engine::new(super::super::models::pick(&dir, m.id, "").unwrap().open(&dir).unwrap(), &super::super::models::vad(&dir), &super::super::models::voice(&dir), &super::super::models::turns(&dir)).unwrap();
             println!("== {} loaded in {:?}", m.name, t0.elapsed());
             let (t0, mut lives) = (Instant::now(), 0);
             // what the microphone hears: the same file is an echo, another one is me

@@ -275,7 +275,7 @@ mod imp {
     }
 
     fn copy(text: &str) -> bool {
-        let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let wide: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain([0]).collect();
         unsafe {
             // another program may have it open for a moment
             if !(0..10).any(|_| OpenClipboard(None).is_ok() || { std::thread::sleep(Duration::from_millis(20)); false }) {
@@ -314,8 +314,9 @@ mod imp {
 
     pub fn put(_app: &AppHandle, text: &str) -> Placed {
         match focus() {
-            // typed letter by letter, so the clipboard stays as it was
-            Focus::Text => {
+            // typed letter by letter, so the clipboard stays as it was. Not with several lines: a typed line
+            // break is the Enter key, which sends the message in a chat.
+            Focus::Text if !text.contains('\n') => {
                 wait_for_keys_up();
                 let keys: Vec<INPUT> =
                     text.encode_utf16().flat_map(|u| [key(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE), key(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]).collect();
@@ -326,7 +327,7 @@ mod imp {
                 copy(text);
                 Placed::Copied
             }
-            Focus::Unknown => {
+            Focus::Text | Focus::Unknown => {
                 if copy(text) {
                     wait_for_keys_up();
                     let none = KEYBD_EVENT_FLAGS(0);

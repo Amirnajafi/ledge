@@ -112,8 +112,15 @@ struct Asset {
 
 /// curl ships with macOS and Windows 10+, so no HTTP client crate is needed.
 pub fn curl() -> Command {
-    let mut c = Command::new(if cfg!(windows) { "curl.exe" } else { "/usr/bin/curl" });
+    let mut c = quiet(if cfg!(windows) { "curl.exe" } else { "/usr/bin/curl" });
     c.args(["-fsSL", "--proto", "=https"]);
+    c
+}
+
+/// A command-line program that stays out of sight.
+pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // no console window
     c

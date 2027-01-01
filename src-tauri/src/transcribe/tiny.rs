@@ -1,7 +1,10 @@
 //! Telegram's TinyASR: small models that each know a few languages and write while you speak. One file per
 //! group of languages, from a pinned revision of https://huggingface.co/TelegramMessenger/TinyASR.
 
+use super::engine::{joined, RATE};
 use super::models::{Kind, Model};
+use std::cell::Cell;
+use tinyasr::lid;
 
 const fn tiny(id: &'static str, archive: &'static str, sha256: &'static str, bytes: u64, languages: &'static [&'static str]) -> Model {
     Model { id, name: "TinyASR", maker: "Telegram", about: "Very small and instant", kind: Kind::Tiny, archive, sha256, bytes, languages }
@@ -48,3 +51,213 @@ pub const PACKS: [Model; 37] = [
     tiny("tiny-tt-ba", "tt-ba.tzf.gz", "3417ec872ce7cd9fff0935534a01d788d05b66d5c3e1b6c84f2b46d020442052", 37754681, &["tt", "ba"]),
     tiny("tiny-ka-hy", "ka-hy.tzf.gz", "28977ea8f4dae34968e1bc8f717dc8c34773fdbad97e5991c4fa369e22e5d73b", 36813389, &["ka", "hy"]),
 ];
+
+/// How sure to be about the language after this many seconds of speech, as Telegram does it.
+fn sure(secs: f32) -> f32 {
+    match secs {
+        s if s < 2.0 => 0.85,
+        s if s < 5.0 => 0.75,
+        _ => 0.6,
+    }
+}
+/// At the end there is nothing more to wait for.
+const BEST_GUESS: f32 = 0.4;
+/// Seconds of speech after which to listen again for which language it is.
+const CHECKS: [usize; 5] = [1, 2, 5, 10, 20];
+/// Until the language is clear it is asked again after this much more sound, and no text is shown: words in
+/// the wrong language only confuse. But not for longer than this much speech.
+const AGAIN: usize = RATE * 3 / 10;
+const UNCLEAR: usize = RATE * 3;
+
+/// The languages someone speaks, and what tells them apart. Each model writes exactly one language at a time.
+pub struct Tiny {
+    packs: Vec<tinyasr::Models>,
+    /// (code, which of `packs`)
+    languages: Vec<(String, usize)>,
+    detector: Option<lid::Model>,
+    /// The one heard last, for when it isn't clear.
+    last: Cell<usize>,
+}
+
+impl Tiny {
+    pub fn new(packs: Vec<tinyasr::Models>, languages: Vec<(String, usize)>, detector: Option<lid::Model>) -> Self {
+        Self { packs, languages, detector, last: Cell::new(0) }
+    }
+
+    fn speech(&self, samples: &[f32]) -> Vec<f32> {
+        self.detector.as_ref().and_then(|d| d.speech(samples)).unwrap_or_default()
+    }
+
+    fn language(&self, speech: &[f32], least: f32) -> Option<usize> {
+        if speech.is_empty() {
+            return None;
+        }
+        let codes: Vec<&str> = self.languages.iter().map(|(code, _)| code.as_str()).collect();
+        let (code, p) = self.detector.as_ref()?.detect(speech, &codes)?;
+        codes.iter().position(|c| *c == code).filter(|_| p >= least)
+    }
+
+    /// One finished piece of speech.
+    pub fn text(&self, samples: &[f32]) -> String {
+        let speech = self.speech(samples);
+        if let Some(i) = self.language(&speech, sure(speech.len() as f32 / RATE as f32)) {
+            self.last.set(i);
+        }
+        let (code, pack) = &self.languages[self.last.get()];
+        let Ok(mut t) = tinyasr::Transcription::new(&self.packs[*pack], code, tinyasr::DEFAULT_BEAM) else { return String::new() };
+        t.push(samples);
+        t.finish();
+        joined(&t.by_ref().flatten().collect::<Vec<_>>())
+    }
+
+    pub fn dictation(&self) -> Result<Streaming<'_>, String> {
+        let language = self.last.get();
+        let session = self.session(language)?;
+        Ok(Streaming { tiny: self, session, language, done: vec![], open: vec![], all: vec![], checks: 0, next: 0, shown: self.detector.is_none() })
+    }
+
+    fn session(&self, language: usize) -> Result<tinyasr::Session<'_>, String> {
+        let (code, pack) = &self.languages[language];
+        Ok(tinyasr::Session::new(&self.packs[*pack], code, Default::default())?)
+    }
+}
+
+/// Writes along while someone speaks. When the language turns out to be another one, it starts over with
+/// everything heard so far: that takes a fraction of a second.
+pub struct Streaming<'m> {
+    tiny: &'m Tiny,
+    session: tinyasr::Session<'m>,
+    language: usize,
+    done: Vec<tinyasr::Word>,
+    open: Vec<tinyasr::Word>,
+    /// Everything heard, kept only when there is a language to find.
+    all: Vec<f32>,
+    /// How many of `CHECKS` are behind us.
+    checks: usize,
+    /// No use looking again before there are this many samples.
+    next: usize,
+    /// The language is clear, or has been unclear for long enough.
+    shown: bool,
+}
+
+impl Streaming<'_> {
+    fn take(&mut self, events: Vec<tinyasr::Event>) {
+        for e in events {
+            match e {
+                tinyasr::Event::Commit(words) => self.done.extend(words),
+                tinyasr::Event::Replace(words) => self.done = words,
+                tinyasr::Event::Partial { open, tail } => self.open = [open, tail].concat(),
+                tinyasr::Event::Eou { .. } => {}
+            }
+        }
+    }
+
+    pub fn feed(&mut self, samples: &[f32]) {
+        let events = self.session.push(samples);
+        self.take(events);
+        if self.tiny.detector.is_some() {
+            self.all.extend_from_slice(samples);
+            self.check();
+        }
+    }
+
+    fn check(&mut self) {
+        let Some(secs) = CHECKS.get(self.checks) else { return };
+        if self.all.len() < self.next {
+            return;
+        }
+        let speech = self.tiny.speech(&self.all);
+        if speech.len() < secs * RATE {
+            self.next = self.all.len() + (secs * RATE - speech.len()).max(RATE / 5);
+            return;
+        }
+        let language = self.tiny.language(&speech, sure(speech.len() as f32 / RATE as f32));
+        self.shown |= language.is_some() || speech.len() >= UNCLEAR;
+        if self.shown {
+            self.checks = CHECKS.iter().filter(|s| *s * RATE <= speech.len()).count();
+        } else {
+            self.next = self.all.len() + AGAIN;
+        }
+        self.settle(language);
+    }
+
+    fn settle(&mut self, language: Option<usize>) {
+        let Some(i) = language.filter(|i| *i != self.language) else { return };
+        let Ok(session) = self.tiny.session(i) else { return };
+        (self.session, self.language) = (session, i);
+        self.done.clear();
+        self.open.clear();
+        let events = self.session.push(&self.all);
+        self.take(events);
+    }
+
+    pub fn so_far(&self) -> String {
+        if !self.shown {
+            return String::new();
+        }
+        joined(&[&self.done[..], &self.open[..]].concat())
+    }
+
+    pub fn finish(&mut self) -> String {
+        if self.tiny.detector.is_some() {
+            let speech = self.tiny.speech(&self.all);
+            self.settle(self.tiny.language(&speech, BEST_GUESS));
+        }
+        let events = self.session.finish();
+        self.take(events);
+        self.tiny.last.set(self.language);
+        joined(&self.done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::transcribe::{engine::{Recognizer, RATE}, models};
+    use std::path::PathBuf;
+
+    /// Dictates recordings in two languages in turn and counts the right guesses:
+    /// `LEDGE_MODELS=<dir> LEDGE_FLEURS=<dir with fa_ir/test and en_us/test> cargo test live_languages -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_languages() {
+        let dir = PathBuf::from(std::env::var("LEDGE_MODELS").unwrap());
+        let from = PathBuf::from(std::env::var("LEDGE_FLEURS").unwrap());
+        let files = |d: &str| {
+            let mut f: Vec<_> = std::fs::read_dir(from.join(d)).unwrap().map(|f| f.unwrap().path()).collect();
+            f.sort();
+            f.into_iter().take(15)
+        };
+        let Recognizer::Tiny(tiny) = models::pick(&dir, "tiny", "en,fa").unwrap().open(&dir).unwrap() else { panic!() };
+        let persian = |t: &str| t.chars().any(|c| ('\u{600}'..='\u{6ff}').contains(&c));
+        for secs in [0.6, 1.0, 2.0, 30.0] {
+            let (mut right, mut n, mut wrong_shown, mut finish) = (0, 0, 0, std::time::Duration::ZERO);
+            for (fa, en) in files("fa_ir/test").zip(files("en_us/test")) {
+                for (path, is_fa) in [(fa, true), (en, false)] {
+                    let wav = sherpa_onnx::Wave::read(&path.to_string_lossy()).unwrap();
+                    // most recordings begin with silence
+                    let first = wav.samples().iter().position(|s| s.abs() > 0.05).unwrap_or(0).saturating_sub(RATE / 10);
+                    let samples = &wav.samples()[first..];
+                    let samples = &samples[..samples.len().min((secs * RATE as f32) as usize)];
+                    let mut d = tiny.dictation().unwrap();
+                    for c in samples.chunks(1600) {
+                        d.feed(c);
+                        let t = d.so_far();
+                        wrong_shown += usize::from(!t.is_empty() && persian(&t) != is_fa);
+                    }
+                    let t = std::time::Instant::now();
+                    let text = d.finish();
+                    finish = finish.max(t.elapsed());
+                    if text.is_empty() {
+                        continue;
+                    }
+                    n += 1;
+                    right += usize::from(persian(&text) == is_fa);
+                    if persian(&text) != is_fa || (secs > 20.0 && n < 5) {
+                        println!("  {secs} s, {}: {text}", if is_fa { "fa" } else { "en" });
+                    }
+                }
+            }
+            println!("{secs} s: {right} of {n} right, {wrong_shown} updates in the wrong language, slowest finish {finish:?}");
+        }
+    }
+}

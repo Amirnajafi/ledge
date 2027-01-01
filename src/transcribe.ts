@@ -27,13 +27,17 @@ export interface ModelInfo {
   error: string | null;
 }
 export interface TranscribeSnapshot { status: TranscribeStatus; lines: Line[]; models: ModelInfo[]; default_folder: string }
-/** Empty model = the first installed one; empty language = detect, or the model's first; empty folder = Documents.
- *  Dictation can use its own model; empty = the same one. */
-export interface TranscribeSettings { model: string; language: string; folder: string; dictModel: string; dictLanguage: string }
+/** Empty model = the first installed one; empty language = detect, or the model's usual ones; empty folder = Documents.
+ *  For TinyASR the language is a list, "en,fa". Dictation can use its own model; empty = the same one.
+ *  `tidy`: clean up dictated text before it's typed. */
+export interface TranscribeSettings { model: string; language: string; folder: string; dictModel: string; dictLanguage: string; tidy: boolean }
 export interface TranscribeData {
   status: TranscribeStatus;
   lines: Line[];
+  /** The speech models as downloaded; TinyASR is one file per group of languages. */
   models: ModelInfo[];
+  /** The model that cleans up dictated text. */
+  writer: ModelInfo | undefined;
   defaultFolder: string;
   startedAt: number;
   settings: TranscribeSettings;
@@ -43,6 +47,7 @@ export const NO_TRANSCRIPT: Omit<TranscribeData, "settings"> = {
   status: { phase: "idle", elapsed: 0, warnings: [], error: null, file: null },
   lines: [],
   models: [],
+  writer: undefined,
   defaultFolder: "",
   startedAt: 0,
 };
@@ -62,7 +67,7 @@ export function parseTranscribe(raw: string): TranscribeSettings {
     /* corrupt: defaults */
   }
   const text = (x: unknown) => (typeof x === "string" ? x : "");
-  return { model: text(v.model), language: text(v.language), folder: text(v.folder), dictModel: text(v.dictModel), dictLanguage: text(v.dictLanguage) };
+  return { model: text(v.model), language: text(v.language), folder: text(v.folder), dictModel: text(v.dictModel), dictLanguage: text(v.dictLanguage), tidy: v.tidy === true };
 }
 
 // ---------- languages ----------
@@ -80,32 +85,60 @@ function languageName(code: string): string {
   return `${names.of(base) ?? base}${variant ? ` (${VARIANTS[variant] ?? variant})` : ""}`;
 }
 
-/** What can be picked for `m`; nothing when it always finds out by itself. */
-const languagesOf = (m: ModelInfo | undefined): [string, string][] =>
-  m?.multilingual ? LANGUAGES : (m?.languages ?? []).map((code) => [code, languageName(code)]);
+const baseOf = (code: string): string => code.split("-")[0];
+const baseLanguages = (m: ModelInfo): string => [...new Set(m.languages.map((c) => languageName(baseOf(c))))].join(", ");
 
-/** `wanted` if the model can take it, else its usual one. */
-export function languageFor(m: ModelInfo | undefined, wanted: string): string {
-  const all = languagesOf(m);
-  return (all.find(([id]) => id === wanted) ?? all[0])?.[0] ?? "";
+/** TinyASR comes as many files that differ only in their languages. Together they are used as one model, `TINY`. */
+const isTiny = (m: ModelInfo): boolean => m.languages.length > 0;
+const TINY = "tiny";
+const packs = (d: TranscribeData): ModelInfo[] => d.models.filter((m) => m.installed && isTiny(m));
+
+/** What can be chosen to listen with: the downloaded models, all of TinyASR as one. */
+function ready(d: TranscribeData): ModelInfo[] {
+  const tiny = packs(d);
+  const one = tiny.length ? [{ ...tiny[0], id: TINY, languages: [...new Set(tiny.flatMap((m) => m.languages))] }] : [];
+  return [...d.models.filter((m) => m.installed && !isTiny(m)), ...one];
 }
 
-const baseLanguages = (m: ModelInfo): string => [...new Set(m.languages.map((c) => languageName(c.split("-")[0])))].join(", ");
+/** `wanted` as far as the model can take it, else its usual language; for TinyASR the usual one of every file. */
+export function languageFor(d: TranscribeData, m: ModelInfo | undefined, wanted: string): string {
+  if (m?.id !== TINY) return m?.multilingual && LANGUAGES.some(([id]) => id === wanted) ? wanted : "";
+  const known = wanted.split(",").filter((code) => m.languages.includes(code));
+  return (known.length ? known : [...new Set(packs(d).map((p) => p.languages[0]))]).join(",");
+}
 
-/** TinyASR comes as many files that differ only in their languages. */
-const isTiny = (m: ModelInfo): boolean => m.languages.length > 0;
-const fullName = (m: ModelInfo): string => (isTiny(m) ? `${m.name} · ${baseLanguages(m)}` : m.name);
+/** Until 0.1.29 every TinyASR file was a model of its own. Keeps the language used with it, and adds the other files'. */
+export function upgradeTiny(d: TranscribeData): void {
+  const old = (id: string) => id.startsWith("tiny-");
+  const join = (id: string, language: string) => {
+    const usual = (m: ModelInfo) => (m.id === id && m.languages.includes(language) ? language : m.languages[0]);
+    return packs(d).map(usual).join(",");
+  };
+  const s = d.settings;
+  if (old(s.model)) Object.assign(s, { language: join(s.model, s.language), model: TINY });
+  if (old(s.dictModel)) Object.assign(s, { dictLanguage: join(s.dictModel, s.dictLanguage), dictModel: TINY });
+}
 
-export const chosenModel = (d: TranscribeData): ModelInfo | undefined => {
-  const ready = d.models.filter((m) => m.installed);
-  return ready.find((m) => m.id === d.settings.model) ?? ready[0];
-};
+/** Adds or removes one of the languages in "en,fa", never the last. Two spellings of a language sound the same, so only one of them fits. */
+export function toggleLanguage(list: string, code: string): string {
+  const all = list.split(",");
+  const next = all.includes(code) ? all.filter((c) => c !== code) : [...all.filter((c) => c && baseOf(c) !== baseOf(code)), code];
+  return next.length ? next.join(",") : list;
+}
+
+/** TinyASR's languages once `code` is there too. */
+export function withLanguage(d: TranscribeData, of: "language" | "dictLanguage", code: string): string {
+  const now = languageFor(d, ready(d).find((m) => m.id === TINY), d.settings[of]);
+  return now.split(",").includes(code) ? now : toggleLanguage(now, code);
+}
+
+export const chosenModel = (d: TranscribeData): ModelInfo | undefined => ready(d).find((m) => m.id === d.settings.model) ?? ready(d)[0];
 
 /** The model for dictation and its language. */
 export function dictation(d: TranscribeData): { model: ModelInfo | undefined; language: string } {
-  const own = d.models.find((m) => m.installed && m.id === d.settings.dictModel);
+  const own = ready(d).find((m) => m.id === d.settings.dictModel);
   const model = own ?? chosenModel(d);
-  return { model, language: languageFor(model, own ? d.settings.dictLanguage : d.settings.language) };
+  return { model, language: languageFor(d, model, own ? d.settings.dictLanguage : d.settings.language) };
 }
 
 const two = (n: number): string => String(n).padStart(2, "0");
@@ -168,7 +201,7 @@ const fileName = (path: string): string => path.split(/[\\/]/).pop() ?? path;
 export function transcribePanel(d: TranscribeData): string {
   const { phase, warnings, error, file } = d.status;
   const model = chosenModel(d);
-  const head = `<h2>Transcribe <small>${esc(model ? fullName(model) : "")}</small></h2>`;
+  const head = `<h2>Transcribe <small>${esc(model?.name ?? "")}</small></h2>`;
   if (!model && phase === "idle") {
     const busy = d.models.some((m) => m.downloading !== null || m.unpacking);
     return `${head}<p class="hint">Turns a meeting into text, live: everything your computer plays, plus your own voice. It all happens on this computer.</p>
@@ -210,7 +243,8 @@ export function paintProgress(root: HTMLElement, before: ModelInfo[], now: Model
   return true;
 }
 
-function modelRow(m: ModelInfo, using: boolean): string {
+/** `using`: null for a model that isn't chosen here. */
+function modelRow(m: ModelInfo, using: boolean | null): string {
   const act = (what: string, label: string) => `<button class="perm-action" data-model="${m.id}" data-model-do="${what}">${label}</button>`;
   const busy = m.downloading !== null || m.unpacking;
   let meta = `${esc(isTiny(m) ? baseLanguages(m) : m.about)} · ${bytes(m.bytes)}`;
@@ -219,7 +253,7 @@ function modelRow(m: ModelInfo, using: boolean): string {
     meta = progress(m)[0];
     actions = act("cancel", "Cancel");
   } else if (m.installed) {
-    actions = `${using ? `<span class="perm-action">✓ In use</span>` : act("use", "Use")}
+    actions = `${using === null ? "" : using ? `<span class="perm-action">✓ In use</span>` : act("use", "Use")}
       <button class="icon-btn" data-model="${m.id}" data-model-do="delete" title="Delete ${esc(m.name)}" aria-label="Delete ${esc(m.name)}">${icons.trash}</button>`;
   }
   const bar = busy ? `<span class="track"><span class="fill" style="transform:${progress(m)[1]}"></span></span>` : "";
@@ -234,31 +268,53 @@ const options = (all: [string, string][], chosen: string): string =>
 const pick = (label: string, attribute: string, all: [string, string][], chosen: string): string =>
   `<label class="pick-row"><span>${label}</span><select ${attribute}>${options(all, chosen)}</select></label>`;
 
+/** One language from a list, or for TinyASR any of those downloaded. `of`: the setting it changes. */
+function languagePicker(m: ModelInfo | undefined, chosen: string, of: "language" | "dictLanguage"): string {
+  if (m?.multilingual) return pick("Spoken language", `data-language="${of}"`, LANGUAGES, chosen);
+  if (m?.id !== TINY || m.languages.length < 2) return "";
+  const on = chosen.split(",");
+  const chips = m.languages.map((c) => `<button class="chip" data-speak="${esc(c)}" data-speak-of="${of}" aria-pressed="${on.includes(c)}">${esc(languageName(c))}</button>`);
+  return `<div class="chips"><span class="hint">You speak:</span>${chips.join("")}</div>
+    ${on.length > 1 ? `<p class="hint">${of === "dictLanguage" ? "Ledge hears which one it is, each time you hold the key." : "Ledge hears which one it is, sentence by sentence."}</p>` : ""}`;
+}
+
+/** The switch for cleaning up dictated text, and its model. */
+function tidySection(d: TranscribeData): string {
+  const m = d.writer;
+  if (!m) return "";
+  const on = d.settings.tidy;
+  const why = m.installed || on ? "" : `<p class="hint">Needs a download of ${bytes(m.bytes)} once, and about 3 GB of memory while you dictate.</p>`;
+  const row = on || m.installed || m.downloading !== null || m.unpacking || m.error ? `<div class="list models">${modelRow(m, null)}</div>` : "";
+  return `<div class="list"><button class="row toggle" role="switch" aria-checked="${on}" data-tidy>
+      <span class="name">Clean up the text<small>${on ? "Fixes grammar, makes lists" : "Off: typed as spoken, fastest"}</small></span><span class="knob"></span></button></div>
+    ${row}${why}`;
+}
+
 /** Hold to talk: the key, and the model that listens. */
 function dictationSection(d: TranscribeData, keys: Shortcuts, recording: ActionId | null): string {
   const accel = keys.dictate;
   const rec = recording === "dictate";
   const held = heldKey(accel);
   const chips = HOLD_KEYS.map(([k, label]) => `<button class="chip" data-hold-key="${k}" aria-pressed="${held === k}">${label}</button>`).join("");
-  const ready = d.models.filter((m) => m.installed);
+  const all = ready(d);
   const { model, language } = dictation(d);
-  const own = ready.some((m) => m.id === d.settings.dictModel) ? d.settings.dictModel : "";
-  const choices: [string, string][] = [["", "Same as transcripts"], ...ready.map((m): [string, string] => [m.id, fullName(m)])];
-  const languages = own ? languagesOf(model) : [];
+  const own = all.some((m) => m.id === d.settings.dictModel) ? d.settings.dictModel : "";
+  const choices: [string, string][] = [["", "Same as transcripts"], ...all.map((m): [string, string] => [m.id, m.name])];
   const fn = held === "Fn" ? `<p class="hint">If Fn also opens emoji or Apple's dictation: System Settings → Keyboard → “Press 🌐 key to” → Do Nothing.</p>` : "";
   return `<h3>Hold to talk</h3>
     <div class="list"><button class="row shortcut${rec ? " recording" : ""}" data-shortcut="dictate" aria-pressed="${rec}">
       <span class="name">Key<small>${rec ? "Esc cancels · Delete removes it" : "Hold it, speak, let go"}</small></span>
       <kbd class="${accel || rec ? "" : "empty"}">${esc(rec ? "Press keys…" : accel ? pretty(accel) : "Record")}</kbd></button></div>
     <div class="chips"><span class="hint">or one key:</span>${chips}</div>${fn}
-    ${ready.length > 1 ? pick("Model", "data-dict-model", choices, own) : ""}
-    ${languages.length > 1 ? pick("Spoken language", "data-dict-language", languages, language) : ""}
-    <p class="hint">${ready.length ? "Types what you say where your cursor is. With no text field there, it's copied instead. If a key does nothing, another app may be using it." : "Download a model below first."}</p>`;
+    ${all.length > 1 ? pick("Model", "data-dict-model", choices, own) : ""}
+    ${own ? languagePicker(model, language, "dictLanguage") : ""}
+    ${all.length ? tidySection(d) : ""}
+    <p class="hint">${all.length ? "Types what you say where your cursor is. With no text field there, it's copied instead. If a key does nothing, another app may be using it." : "Download a model below first."}</p>`;
 }
 
 export function transcribeTab(d: TranscribeData, keys: Shortcuts, recording: ActionId | null): string {
   const using = chosenModel(d);
-  const languages = languagesOf(using);
+  const inUse = (m: ModelInfo) => (isTiny(m) ? using?.id === TINY : m.id === using?.id);
   const shown = (m: ModelInfo) => !isTiny(m) || m.installed || m.downloading !== null || m.unpacking || m.error;
   const tiny = d.models.filter((m) => !shown(m));
   const more = tiny
@@ -269,8 +325,8 @@ export function transcribeTab(d: TranscribeData, keys: Shortcuts, recording: Act
     <h3>Transcripts</h3>
     <div class="list"><button class="row" data-transcribe="folder"><span class="ico-sm">${icons.folder}</span>
       <span class="xfer-body"><span class="name" title="${folder}">${folder}</span></span><span class="perm-action">Choose…</span></button></div>
-    ${languages.length > 1 ? pick("Spoken language", "data-language", languages, languageFor(using, d.settings.language)) : ""}
-    <h3>Models</h3><div class="list models">${d.models.filter(shown).map((m) => modelRow(m, m.id === using?.id)).join("")}
+    ${languagePicker(using, languageFor(d, using, d.settings.language), "language")}
+    <h3>Models</h3><div class="list models">${d.models.filter(shown).map((m) => modelRow(m, inUse(m))).join("")}
       ${more.length ? `<div class="model"><span class="xfer-body"><span class="name">TinyASR <small class="meta">Telegram</small></span>
         <span class="meta">Very small (about 35 MB) and instant. Pick your language</span></span>
         <select data-tiny aria-label="Download TinyASR for a language"><option value="">Add…</option>${options(more, "")}</select></div>` : ""}</div>

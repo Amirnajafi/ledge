@@ -106,7 +106,7 @@ The first time, download a speech model in Settings → Transcribe. Everything r
 - *Me* is the first voice your microphone hears.
 - Tell people when you transcribe them; in many places the law requires it.
 
-The models come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project's releases and [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)'s page, and Ledge checks each download against a fixed checksum.
+The models come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project's releases and [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)'s page, and Ledge checks each download against a fixed checksum. The clean-up model is Google's [Gemma 4 E2B](https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF), run by [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
 ## Hold to talk
 
@@ -115,6 +115,10 @@ With no text field there, it's copied to the clipboard instead.
 
 Choose the key in **Settings → Transcribe → Hold to talk**: any shortcut, or one key on its own (Fn, right ⌥, right ⌘ or right ⌃; on Windows right Ctrl or right Alt). If a key does nothing, another app may be using it.
 It uses the same models as transcription, and can have its own. TinyASR suits it best: it loads at once and writes while you speak.
+
+**Two languages:** download TinyASR for each of them and pick both under *You speak*. Ledge hears which one it is every time you hold the key. Don't mix languages within one dictation.
+
+**Clean up the text** is a switch. Off, what you say is typed as spoken, at once. On, a small language model on your computer first fixes the grammar, drops the "um"s and turns "number one … number two …" into a list. That takes about half a second on an Apple silicon Mac, and longer on a PC without a good graphics card; press the key again to skip it. It needs a 2.4 GB download and about 3 GB of memory while in use. If the result strays from what you said, Ledge types your own words instead.
 
 On a Mac, your clipboard is put back after the text is typed.
 

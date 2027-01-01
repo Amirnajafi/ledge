@@ -6,7 +6,7 @@ pub mod capture;
 pub mod engine;
 pub mod models;
 mod speakers;
-mod tiny;
+pub mod tiny;
 
 use capture::{Capture, Chunk};
 use engine::{Engine, Line, Source, Update, RATE};
@@ -103,13 +103,13 @@ pub fn transcribe_state(app: AppHandle) -> Result<Snapshot, String> {
 #[tauri::command(async)]
 pub fn transcribe_start(app: AppHandle, model: String, language: String, folder: String, title: String) -> Result<(), String> {
     let dir = models_dir(&app)?;
-    let m = models::find(&model).filter(|m| m.installed(&dir)).ok_or("Download a model first: Settings → Transcribe")?;
+    let pick = models::pick(&dir, &model, &language).ok_or("Download a model first: Settings → Transcribe")?;
     let to = self::folder(&app, &folder)?;
     let title: String = title.chars().filter(|c| c.is_ascii_digit() || " -.".contains(*c)).take(32).collect();
     let started = with(|s| {
         let idle = s.status.phase == Phase::Idle;
         if idle {
-            *s = Session { status: Status { phase: Phase::Loading, ..Default::default() }, title, model: m.name, ..Default::default() };
+            *s = Session { status: Status { phase: Phase::Loading, ..Default::default() }, title, model: pick.name, ..Default::default() };
         }
         idle
     });
@@ -118,7 +118,7 @@ pub fn transcribe_start(app: AppHandle, model: String, language: String, folder:
     }
     tell(&app);
     std::thread::spawn(move || {
-        let result = record(&app, m, &language, &dir, &to);
+        let result = record(&app, pick, &dir, &to);
         if let Err(e) = &result {
             crate::diag::log(&format!("transcribe: {e}"));
         }
@@ -171,7 +171,10 @@ pub fn transcribe_model(app: AppHandle, id: String, action: String) -> Result<()
         "download" => models::download(app.clone(), dir.clone(), &id)?,
         "cancel" => models::cancel(&id),
         "delete" if busy() || crate::dictate::busy() => return Err("End the transcription first".into()),
-        "delete" => models::delete(&dir, &id)?,
+        "delete" => {
+            crate::dictate::release(&id);
+            models::delete(&dir, &id)?;
+        }
         _ => return Err("unknown action".into()),
     }
     let _ = app.emit("transcribe-models", models::list(&dir));
@@ -251,9 +254,13 @@ impl Input {
     }
 }
 
-fn record(app: &AppHandle, m: &models::Model, language: &str, dir: &Path, to: &Path) -> Result<(), String> {
+fn record(app: &AppHandle, mut pick: models::Pick, dir: &Path, to: &Path) -> Result<(), String> {
     let mic_allowed = crate::permissions::ask_microphone();
-    let mut engine = Engine::new(m.recognizer(dir, language)?, &models::vad(dir), &models::voice(dir), &models::turns(dir))?;
+    if pick.needs_detector() {
+        models::get_detector(dir);
+        pick = pick.again(dir);
+    }
+    let mut engine = Engine::new(pick.open(dir)?, &models::vad(dir), &models::voice(dir), &models::turns(dir))?;
     if with(|s| s.stop) {
         return Ok(());
     }
@@ -271,7 +278,7 @@ fn record(app: &AppHandle, m: &models::Model, language: &str, dir: &Path, to: &P
         s.status.phase = if s.stop { Phase::Finishing } else { Phase::Live };
         s.status.warnings = [mic_result, system_result].into_iter().filter_map(Result::err).collect();
     });
-    crate::diag::log(&format!("transcribe: started with {}", m.id));
+    crate::diag::log(&format!("transcribe: started with {}", pick.label()));
     tell(app);
 
     let mut inputs = [mic, system];
